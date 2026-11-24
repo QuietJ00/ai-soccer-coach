@@ -35,3 +35,11 @@ scripts/setup_worktrees.sh   # ../ai-soccer-coach-worktrees/{claude,codex,antigr
 python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 .venv/bin/pytest -q
 ```
+
+## 데모 실행
+```bash
+.venv/bin/python -m soccer_coach.sim.demo                      # 경기 1판 + 정책 표 + 베이스라인 비교
+.venv/bin/python -m soccer_coach.sim.demo --scheme knockout    # 토너먼트 보상
+.venv/bin/python -m soccer_coach.sim.demo --section match --seed 7
+```
+지금은 손으로 정한 toy 모델(`mdp/toy_model.py`)을 쓴다. 데이터로 추정한 모델이 들어오면 교체된다.
