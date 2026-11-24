@@ -1,0 +1,99 @@
+import argparse
+import io
+import random
+
+import pytest
+
+from soccer_coach.mdp.reward import RewardScheme
+from soccer_coach.mdp.spaces import N_STEPS, Fatigue, State, SubType, clip_score_diff
+from soccer_coach.mdp.toy_model import ToyTransitionModel
+from soccer_coach.sim.baselines import habitual_subs
+from soccer_coach.sim.live import main, parse_score, render
+from soccer_coach.sim.pitch import (
+    COLS,
+    ROWS,
+    TICKS_PER_STEP,
+    US,
+    MatchEngine,
+    formation_slots,
+    reduced_shape,
+)
+from soccer_coach.sim.simulate import simulate_match
+from soccer_coach.solver.value_iteration import solve
+
+MODEL = ToyTransitionModel()
+VALUES, POLICY = solve(MODEL, RewardScheme.LEAGUE, sub_cost=0.02)
+
+
+def run(seed, coach=POLICY, start=None, goals=None):
+    engine = MatchEngine(MODEL, coach, VALUES, seed=seed, start=start, goals=goals, sub_cost=0.02)
+    return engine, list(engine.frames())
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_trajectory_matches_simulate_match(seed):
+    engine, _ = run(seed)
+    assert engine.trajectory == simulate_match(MODEL, POLICY, random.Random(seed))
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_frames_are_consistent_with_the_mdp(seed):
+    engine, frames = run(seed)
+    assert len(frames) == N_STEPS * TICKS_PER_STEP + 1
+    final_state = engine.trajectory[-1][0]
+    last = frames[-1]
+    assert last.final and last.state == final_state
+    assert clip_score_diff(last.goals_for - last.goals_against) == final_state.score_diff
+    for f in frames:
+        cells = [(t.col, t.row) for t in f.tokens]
+        assert len(cells) == len(set(cells)), "two players on one tile"
+        assert all(0 <= c < COLS and 0 <= r < ROWS for c, r in cells)
+        if f.decision or f.final:  # mid-step red cards show before the next MDP state
+            ours = sum(t.side == US for t in f.tokens)
+            assert ours - (len(f.tokens) - ours) == f.state.man_adv
+        assert sum(t.has_ball for t in f.tokens) <= 1
+
+
+def test_substitutions_follow_the_coach():
+    engine, frames = run(1, coach=habitual_subs)
+    made = sum(a.sub is not SubType.NONE for _, a in engine.trajectory[:-1])
+    assert made == 3
+    assert sum("교체:" in line for line in frames[-1].log) == 3
+    numbers = {t.number for t in frames[-1].tokens if t.side == US}
+    assert {12, 13, 14} <= numbers
+
+
+def test_mid_match_start_keeps_the_real_score():
+    start = State(12, -2, 2, 0, Fatigue.HIGH)
+    engine, frames = run(4, start=start, goals=(1, 3))
+    assert frames[0].minute == 60 and frames[0].goals_against == 3
+    assert len(frames) == (N_STEPS - 12) * TICKS_PER_STEP + 1
+    assert engine.trajectory[0][0] == start
+
+
+def test_red_card_drops_a_forward_slot():
+    assert reduced_shape((4, 4, 2), 9) == (4, 4, 1)
+    assert reduced_shape((4, 3, 3), 8) == (4, 3, 1)
+    assert len(formation_slots((5, 4, 1))) == 10
+
+
+def test_render_has_a_fixed_width_pitch():
+    _, frames = run(3)
+    text = render(frames[0], RewardScheme.LEAGUE, color=False)
+    pitch_rows = [line[: 2 + COLS * 3] for line in text.splitlines()[1 : ROWS + 3]]
+    assert {len(r) for r in pitch_rows} == {2 + COLS * 3}
+    assert "[코치: MDP]" in text
+
+
+def test_cli_plain_output():
+    out = io.StringIO()
+    main(["--seed", "3", "--minute", "60", "--score", "0-1", "--subs", "2"], out=out)
+    text = out.getvalue()
+    assert "60'" in text and "경기 종료" in text
+    assert "\x1b[" not in text  # not a terminal -> no colours, no animation
+
+
+def test_parse_score():
+    assert parse_score("2-1") == (2, 1)
+    with pytest.raises(argparse.ArgumentTypeError):
+        parse_score("two-one")
