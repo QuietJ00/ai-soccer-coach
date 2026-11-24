@@ -2,7 +2,8 @@
 
 One step = 5 minutes. Within a step, independently:
 - we score with prob 1 - exp(-lambda_us), they score with prob 1 - exp(-lambda_them)
-- our fatigue rises one level with prob `fatigue_rise_prob` (a substitution first lowers it)
+- our fatigue rises one level with prob `fatigue_rise_prob` (higher in the second half);
+  a substitution first lowers it by one level
 - a red card for us or for them with small probability
 """
 
@@ -31,10 +32,12 @@ def _stance_default(defensive: float, balanced: float, attacking: float) -> dict
 class ToyParams:
     # ~1.35 goals per team per 90 minutes -> per 5-minute step
     base_rate: float = 1.35 / N_STEPS
-    # stance multipliers: attacking scores more but also concedes more
-    stance_us: dict[Stance, float] = field(default_factory=lambda: _stance_default(0.55, 1.0, 1.5))
+    # stance multipliers: attacking scores more but concedes even more, defending gives up
+    # more of our attack than it saves -> balanced maximises goal difference, the others
+    # only pay off through the reward's shape (protecting a lead, chasing a deficit)
+    stance_us: dict[Stance, float] = field(default_factory=lambda: _stance_default(0.55, 1.0, 1.35))
     stance_them: dict[Stance, float] = field(
-        default_factory=lambda: _stance_default(0.6, 1.0, 1.45)
+        default_factory=lambda: _stance_default(0.75, 1.0, 1.55)
     )
     # game-state effect: the trailing opponent pushes harder (per goal of lead)
     score_effect_them: float = 0.12
@@ -48,22 +51,23 @@ class ToyParams:
     fatigue_them: dict[Fatigue, float] = field(
         default_factory=lambda: {Fatigue.LOW: 1.0, Fatigue.MID: 1.1, Fatigue.HIGH: 1.25}
     )
-    fatigue_rise_prob: float = 1 / 6  # about one level every 30 minutes
+    # prob. that fatigue rises one level per step, (first half, second half)
+    fatigue_rise_prob: tuple[float, float] = (0.05, 0.2)
     # extra effect of the substitution type during the step it is made
     sub_us: dict[SubType, float] = field(
         default_factory=lambda: {
             SubType.NONE: 1.0,
             SubType.LIKE_FOR_LIKE: 1.0,
-            SubType.ATTACKING: 1.15,
-            SubType.DEFENSIVE: 0.9,
+            SubType.ATTACKING: 1.1,
+            SubType.DEFENSIVE: 0.85,
         }
     )
     sub_them: dict[SubType, float] = field(
         default_factory=lambda: {
             SubType.NONE: 1.0,
             SubType.LIKE_FOR_LIKE: 1.0,
-            SubType.ATTACKING: 1.1,
-            SubType.DEFENSIVE: 0.85,
+            SubType.ATTACKING: 1.15,
+            SubType.DEFENSIVE: 0.9,
         }
     )
     red_card_prob_us: float = 0.004
@@ -114,13 +118,11 @@ class ToyTransitionModel:
         ]
 
         base_fatigue = _fatigue_after_sub(state.fatigue, action.sub)
+        rise = p.fatigue_rise_prob[0 if state.t < N_STEPS // 2 else 1]
         if base_fatigue is Fatigue.HIGH:
             fatigues = [(base_fatigue, 1.0)]
         else:
-            fatigues = [
-                (base_fatigue, 1 - p.fatigue_rise_prob),
-                (Fatigue(base_fatigue + 1), p.fatigue_rise_prob),
-            ]
+            fatigues = [(base_fatigue, 1 - rise), (Fatigue(base_fatigue + 1), rise)]
 
         p_red_none = 1 - p.red_card_prob_us - p.red_card_prob_them
         reds = [(0, p_red_none), (-1, p.red_card_prob_us), (1, p.red_card_prob_them)]
