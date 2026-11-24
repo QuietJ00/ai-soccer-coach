@@ -251,7 +251,10 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
                 f"{path} not found: train first with "
                 f"python -m soccer_coach.solver.train --method {LEARNED[args.coach]}"
             )
-        loaded = load_coach(path, scheme, args.sub_cost)
+        try:
+            loaded = load_coach(path, scheme, args.sub_cost)
+        except ValueError as e:
+            parser.error(f"{path}: {e}")
         coach, advisor = loaded.policy, loaded.options
         coach_name = f"학습({'model-based' if args.coach == 'learned' else 'DQN'})"
         note = f"코치 추정치, {int(loaded.meta.get('matches', 0))}경기 학습"

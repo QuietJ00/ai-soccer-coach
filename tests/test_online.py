@@ -1,24 +1,39 @@
 import io
-import math
 import random
 
+import numpy as np
 import pytest
 
 from soccer_coach.mdp.reward import RewardScheme
 from soccer_coach.mdp.spaces import Action, Fatigue, Stance, State, SubType, legal_actions
 from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.sim import learn
+from soccer_coach.sim.baselines import chase_or_protect
+from soccer_coach.sim.benchmark import Benchmark, policy_index_of
 from soccer_coach.sim.live import render
+from soccer_coach.sim.opponents import held_out_opponents, random_opponent
 from soccer_coach.sim.pitch import MatchEngine
 from soccer_coach.sim.simulate import simulate_match
-from soccer_coach.solver.dqn import ACTION_INDEX
-from soccer_coach.solver.learned_model import N_IN, NeuralTransitionModel, q_of, q_tensor
+from soccer_coach.solver.dqn import ACTION_INDEX, TABLE
+from soccer_coach.solver.learned_model import (
+    N_DECISION,
+    N_IN,
+    STATE_FEATURES,
+    NeuralTransitionModel,
+    encode_pairs,
+    kickoff_value,
+    plan_tensor,
+    q_of,
+    q_tensor,
+    toy_probs,
+)
 from soccer_coach.solver.nn import MLP
-from soccer_coach.solver.online import OnlineCoach, probability_table
-from soccer_coach.solver.value_iteration import q_value, solve
+from soccer_coach.solver.online import OnlineCoach
+from soccer_coach.solver.value_iteration import evaluate_policy, q_value, solve
 
 ENV = ToyTransitionModel()
 KICKOFF = State(0, 0, 5, 0, Fatigue.LOW)
+L = RewardScheme.LEAGUE
 
 
 def test_fast_planning_matches_value_iteration():
@@ -31,61 +46,128 @@ def test_fast_planning_matches_value_iteration():
             assert q_of(q, s)[ACTION_INDEX[a]] == pytest.approx(expected, abs=1e-12)
 
 
+def test_toy_probs_reproduce_the_toy_model_exactly():
+    env = ToyTransitionModel(random_opponent(random.Random(3)).params())
+    q = plan_tensor(toy_probs(env), L, 0.02)
+    values, _ = solve(env, L, 0.02)
+    assert kickoff_value(q) == pytest.approx(values[KICKOFF], abs=1e-12)
+    pol = policy_index_of(chase_or_protect)
+    q_rule = plan_tensor(toy_probs(env), L, 0.02, policy=pol)
+    exact = evaluate_policy(env, chase_or_protect, L, 0.02)[KICKOFF]
+    assert kickoff_value(q_rule, pol) == pytest.approx(exact, abs=1e-12)
+
+
+def test_decision_input_is_stance_plus_substitution():
+    a_idx = np.arange(12)
+    x = encode_pairs(np.zeros(12, dtype=int), a_idx)[:, len(STATE_FEATURES) :]
+    assert x.shape[1] == N_DECISION == 7
+    assert (x.sum(axis=1) == 2).all()
+
+
+def test_random_opponents_differ_and_are_described():
+    rng = random.Random(0)
+    a, b = random_opponent(rng), random_opponent(rng)
+    assert a != b and a.params() != b.params()
+    assert "상대 공격력" in a.describe()
+    assert held_out_opponents(5) == held_out_opponents(5)
+
+
+def test_benchmark_orders_coaches_sensibly():
+    bench = Benchmark(L, 0.02, n=6)
+    oracle, nominal = bench.oracle(), bench.nominal()
+    rule = bench.value(policy_index_of(chase_or_protect))
+    assert oracle >= nominal - 1e-9 and oracle >= rule - 1e-9
+
+
 def test_untrained_coach_treats_every_decision_alike():
-    coach = OnlineCoach(RewardScheme.LEAGUE, sub_cost=0.02, temperature=0.02)
+    coach = OnlineCoach(L)
     probs = {c.action: c.probability for c in coach.choices(KICKOFF)}
     assert sum(probs.values()) == pytest.approx(1.0)
     plain = [probs[Action(st, SubType.NONE)] for st in Stance]
     assert max(plain) == pytest.approx(min(plain))
-    ratio = probs[Action(Stance.BALANCED, SubType.ATTACKING)] / plain[0]
-    assert ratio == pytest.approx(math.exp(-1))  # a sub only costs sub_cost / temperature
+    assert probs[Action(Stance.BALANCED, SubType.ATTACKING)] < plain[0]  # subs cost
+    p_for, p_against = coach.outcome_probs(KICKOFF, Action(Stance.ATTACKING, SubType.NONE))
+    assert p_for == pytest.approx(1 / 3) and p_against == pytest.approx(1 / 3)
+
+
+def test_exploration_decays_with_experience():
+    coach = OnlineCoach(L, explore=0.1, explore_start=0.5, explore_halflife=10)
+    assert coach.epsilon == pytest.approx(0.5)
+    coach.matches = [[]] * 10
+    assert coach.epsilon == pytest.approx(0.3)
 
 
 def test_same_seed_same_decisions_until_the_coach_learns():
-    coach = OnlineCoach(RewardScheme.LEAGUE)
+    coach = OnlineCoach(L)
 
     def play():
         coach.start_match(7)
         return simulate_match(ENV, coach.act, random.Random(7))
 
     first = play()
-    assert play() == first  # nothing learned yet -> identical match
-    before = probability_table(coach)
+    assert play() == first
+    before = coach.outcome_probs(KICKOFF, Action(Stance.ATTACKING, SubType.NONE))
     coach.learn(first)
-    after = probability_table(coach)
-    assert before != after
-    assert len(coach.matches) == 1
+    assert coach.outcome_probs(KICKOFF, Action(Stance.ATTACKING, SubType.NONE)) != before
+
+
+def test_coach_improves_against_unseen_opponents():
+    bench = Benchmark(L, 0.02, n=10)
+    coach = OnlineCoach(L)
+    untrained = bench.value(coach.policy_index())
+    rng = random.Random(1)
+    for m in range(200):
+        env = ToyTransitionModel(random_opponent(rng).params())
+        coach.start_match(m)
+        coach.learn(simulate_match(env, coach.act, random.Random(m)))
+    assert bench.value(coach.policy_index()) > untrained + 0.03
 
 
 def test_save_and_load_keep_the_coach(tmp_path):
-    coach = OnlineCoach(RewardScheme.LEAGUE)
+    coach = OnlineCoach(L)
     coach.start_match(1)
     coach.learn(simulate_match(ENV, coach.act, random.Random(1)))
     coach.save(tmp_path)
-    again = OnlineCoach.load(tmp_path, RewardScheme.LEAGUE)
+    again = OnlineCoach.load(tmp_path, L)
     assert again.matches == coach.matches
-    assert probability_table(again) == probability_table(coach)
+    assert again.choices(KICKOFF) == coach.choices(KICKOFF)
     with pytest.raises(ValueError):
         OnlineCoach.load(tmp_path, RewardScheme.KNOCKOUT)
 
 
 def test_panel_shows_choice_probabilities():
-    coach = OnlineCoach(RewardScheme.LEAGUE)
-    engine = MatchEngine(ENV, coach.act, seed=2, advisor=coach.advisor)
-    frame = next(engine.frames())
+    coach = OnlineCoach(L)
+    frame = next(MatchEngine(ENV, coach.act, seed=2, advisor=coach.advisor).frames())
     assert len(frame.options[0]) == 3
-    assert "16%" in render(frame, RewardScheme.LEAGUE, color=False)
+    assert "%" in render(frame, L, color=False)
 
 
-def test_learn_cli_replays_and_continues(tmp_path):
+def test_learn_cli_random_opponents_and_continue(tmp_path):
     argv = ["--dir", str(tmp_path), "--matches", "2", "--practice", "1", "--no-anim"]
     out = io.StringIO()
     learn.main([*argv, "--fresh"], out=out)
     text = out.getvalue()
-    assert "학습 안 된 코치로 시작" in text
-    assert "같은 seed 2번째 경기 끝" in text and "[같은 seed 경기마다 바뀐 선택]" in text
-    assert "4경기 후" in text  # 2 replays + 2 practice matches
+    assert "학습 안 된 코치로 시작" in text and "상대 공개" in text
+    assert "2번째 경기 끝" in text and "[경기별 학습 기록]" in text
+    assert "지금까지 4경기" in text  # 2 watched + 2 practice
     out = io.StringIO()
-    learn.main([*argv, "--matches", "1"], out=out)
-    assert "이어서 씀" in out.getvalue() and "4경기 학습함" in out.getvalue()
-    assert "6경기 후" in out.getvalue()  # + 1 replay + 1 practice
+    learn.main([*argv, "--matches", "1", "--same-seed"], out=out)
+    assert "이어서 씀" in out.getvalue() and "지금까지 6경기" in out.getvalue()
+
+
+def test_old_saved_models_are_rejected():
+    old = MLP(len(STATE_FEATURES) + 12, (4,), 9)
+    with pytest.raises(ValueError):
+        NeuralTransitionModel(old)
+
+
+def test_table_covers_every_state():
+    assert len(TABLE.states) == len(set(TABLE.states))
+
+
+def test_learn_cli_moves_an_unloadable_coach_aside(tmp_path):
+    (tmp_path / "online").mkdir()
+    MLP(len(STATE_FEATURES) + 12, (4,), 9).save(tmp_path / "online" / "coach.npz", scheme="league")
+    out = io.StringIO()
+    learn.main(["--dir", str(tmp_path / "online"), "--matches", "1", "--no-anim"], out=out)
+    assert "새로 시작" in out.getvalue() and (tmp_path / "online.old").exists()

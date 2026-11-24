@@ -32,11 +32,13 @@ from soccer_coach.mdp.spaces import (
     Action,
     Fatigue,
     Policy,
+    Stance,
     State,
     SubType,
     clip_score_diff,
     initial_state,
 )
+from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.mdp.transition import TransitionModel
 from soccer_coach.sim.history import Trajectory, to_transitions
 from soccer_coach.sim.simulate import sample_next
@@ -58,7 +60,12 @@ from soccer_coach.solver.value_iteration import evaluate_policy, solve
 # features out pools the data of all subs_left values (six times more data per situation)
 # and stops the planner from exploiting noise in rarely seen cells.
 STATE_FEATURES = [i for i in range(N_FEATURES) if i not in (6, 7)]
-N_IN = len(STATE_FEATURES) + N_ACTIONS
+# A decision goes in as stance (3) + substitution type (4), not as one of 12 labels, so
+# what is learned about "attacking" is shared between "attacking" and "attacking + sub".
+N_DECISION = len(Stance) + len(SubType)
+N_IN = len(STATE_FEATURES) + N_DECISION
+_STANCE_COL = np.array([int(a.stance) for a in ACTIONS])
+_SUB_COL = np.array([len(Stance) + int(a.sub) for a in ACTIONS])
 HEADS = 3  # score change, man-advantage change, next fatigue; 3 classes each
 DELTAS = (-1, 0, 1)
 
@@ -67,7 +74,9 @@ def encode_pairs(s_idx: np.ndarray, a_idx: np.ndarray) -> np.ndarray:
     n_state = len(STATE_FEATURES)
     x = np.zeros((len(s_idx), N_IN))
     x[:, :n_state] = TABLE.x[s_idx][:, STATE_FEATURES]
-    x[np.arange(len(s_idx)), n_state + a_idx] = 1.0
+    rows = np.arange(len(s_idx))
+    x[rows, n_state + _STANCE_COL[a_idx]] = 1.0
+    x[rows, n_state + _SUB_COL[a_idx]] = 1.0
     return x
 
 
@@ -86,6 +95,8 @@ class NeuralTransitionModel:
     """Implements `soccer_coach.mdp.transition.TransitionModel` with a learned network."""
 
     def __init__(self, net: MLP) -> None:
+        if net.W[0].shape[0] != N_IN:
+            raise ValueError("saved model uses an older input layout: train it again")
         self.net = net
         s_idx = np.repeat(np.arange(len(TABLE.states)), N_ACTIONS)
         a_idx = np.tile(np.arange(N_ACTIONS), len(TABLE.states))
@@ -262,11 +273,22 @@ _GRID = (len(_DIFFS), MAX_SUBS + 1, 3, len(Fatigue))  # score diff, subs left, m
 
 def q_tensor(model: NeuralTransitionModel, scheme: RewardScheme, sub_cost: float) -> np.ndarray:
     """Q[t, diff, subs, man, fatigue, action] for t < N_STEPS (-inf for illegal actions)."""
+    return plan_tensor(model._probs, scheme, sub_cost)
+
+
+def plan_tensor(
+    probs: np.ndarray,
+    scheme: RewardScheme,
+    sub_cost: float,
+    policy: np.ndarray | None = None,
+) -> np.ndarray:
+    """Backward induction on head probabilities (n_states, N_ACTIONS, HEADS, 3).
+
+    Without `policy`: optimal Q (value iteration). With `policy` (action index per grid
+    cell, shape (N_STEPS, *grid)): Q of following that policy (policy evaluation).
+    """
     nd, ns, nm, nf = _GRID
-    idx = np.empty((N_STEPS + 1, *_GRID), dtype=np.int64)
-    for s, i in TABLE.index.items():
-        idx[s.t, s.score_diff - SCORE_DIFF_MIN, s.subs_left, s.man_adv + 1, s.fatigue] = i
-    probs = model._probs  # (n_states, N_ACTIONS, HEADS, 3)
+    idx = _grid_index()
     sub_used = np.array([a.sub is not SubType.NONE for a in ACTIONS])
     reward = np.where(sub_used, -sub_cost, 0.0)
     d2 = np.clip(np.arange(nd)[:, None] + np.array(DELTAS)[None, :], 0, nd - 1)  # (nd, 3)
@@ -291,8 +313,76 @@ def q_tensor(model: NeuralTransitionModel, scheme: RewardScheme, sub_cost: float
             "dsmfai,dsmfaj,dsmfak,dsmaijk->dsmfa", p[..., 0, :], p[..., 1, :], p[..., 2, :], g
         )
         q[t] = np.where(legal[None, :, None, None, :], exp + reward, -np.inf)
-        v_next = q[t].max(axis=-1)
+        if policy is None:
+            v_next = q[t].max(axis=-1)
+        else:
+            v_next = np.take_along_axis(q[t], policy[t][..., None], axis=-1)[..., 0]
     return q
+
+
+def greedy_index(q: np.ndarray) -> np.ndarray:
+    """Best action index per grid cell (the policy of a Q tensor)."""
+    return q.argmax(axis=-1)
+
+
+def kickoff_value(q: np.ndarray, policy: np.ndarray | None = None) -> float:
+    row = q_of(q, initial_state())
+    return float(row.max() if policy is None else row[policy[0, 2, MAX_SUBS, 1, 0]])
+
+
+def toy_probs(model: ToyTransitionModel) -> np.ndarray:
+    """Exact head probabilities of a toy model, (n_states, N_ACTIONS, HEADS, 3), vectorised.
+
+    The toy model's goals, red cards and fatigue are independent within a step, so its
+    transitions factor into the same three heads the network predicts. Raw (unclipped)
+    changes; clipping happens in `plan_tensor`, exactly as in `ToyTransitionModel`.
+    """
+    p = model.params
+    states = TABLE.states
+    t = np.array([s.t for s in states])
+    d = np.array([s.score_diff for s in states])
+    m = np.array([s.man_adv for s in states])
+    f = np.array([int(s.fatigue) for s in states])
+    out = np.zeros((len(states), N_ACTIONS, HEADS, 3))
+    rise = np.where(t < N_STEPS // 2, p.fatigue_rise_prob[0], p.fatigue_rise_prob[1])
+    red_us, red_them = p.red_card_prob_us, p.red_card_prob_them
+    out[:, :, 1] = (red_us, 1 - red_us - red_them, red_them)
+    fat_us = np.array([p.fatigue_us[x] for x in Fatigue])
+    fat_them = np.array([p.fatigue_them[x] for x in Fatigue])
+    for k, a in enumerate(ACTIONS):
+        sub = a.sub is not SubType.NONE
+        f_after = np.where(sub & (f > 0), f - 1, f)
+        lam_us = (
+            p.base_rate
+            * p.stance_us[a.stance]
+            * (1 + p.man_adv_us * m)
+            * fat_us[f_after]
+            * p.sub_us[a.sub]
+        )
+        lam_them = (
+            p.base_rate
+            * p.stance_them[a.stance]
+            * np.maximum(0.2, 1 + p.score_effect_them * d)
+            * np.maximum(0.2, 1 - p.man_adv_them * m)
+            * fat_them[f_after]
+            * p.sub_them[a.sub]
+        )
+        pu, pt = 1 - np.exp(-lam_us), 1 - np.exp(-lam_them)
+        out[:, k, 0] = np.stack([(1 - pu) * pt, (1 - pu) * (1 - pt) + pu * pt, pu * (1 - pt)], 1)
+        top = f_after == 2
+        r = np.where(top, 0.0, rise)
+        fat = np.zeros((len(states), 3))
+        fat[np.arange(len(states)), f_after] = 1 - r
+        fat[np.arange(len(states)), np.minimum(f_after + 1, 2)] += r
+        out[:, k, 2] = fat
+    return out
+
+
+def _grid_index() -> np.ndarray:
+    idx = np.empty((N_STEPS + 1, *_GRID), dtype=np.int64)
+    for s, i in TABLE.index.items():
+        idx[s.t, s.score_diff - SCORE_DIFF_MIN, s.subs_left, s.man_adv + 1, s.fatigue] = i
+    return idx
 
 
 def q_of(q: np.ndarray, s: State) -> np.ndarray:

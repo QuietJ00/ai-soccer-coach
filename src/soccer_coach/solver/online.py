@@ -1,24 +1,22 @@
 """Online learning coach: learns from each match as soon as it ends.
 
-The coach chooses with probabilities, not a fixed rule. From the coach's own expected
-points Q(s, a) it builds the choice probabilities
-
-    P(a | s) = exp(Q(s, a) / temperature) / sum_b exp(Q(s, b) / temperature)
-
-and draws its decision from them (Boltzmann / softmax policy). Q comes from planning with
-value iteration on a neural transition model (see `learned_model.py`).
+What the coach believes is a neural transition model (see `learned_model.py`): for every
+situation and decision, the probabilities of scoring, conceding, a red card and fatigue in
+the next 5 minutes. Planning on it with value iteration gives Q(s, a), the expected points
+of each decision. Every 5 minutes the coach takes the decision with the highest Q; with a
+small probability `explore` it tries another one instead, otherwise it could never find
+out that something else works better.
 
 It starts untrained: the network believes every decision leads to the same next 5
-minutes, so all choices are equally likely (a substitution only costs `sub_cost`). After
-every match, that match's decisions and what followed them are added to its experience,
-the network is fine-tuned on that experience, and the coach re-plans. The next match,
-even with the same seed and so the same dice, is played with different probabilities.
+minutes. After every match, that match's decisions and what followed them are added to its
+experience, the network is fine-tuned (its outcome probabilities change), and the coach
+re-plans, so the next match is played with different best choices. The opponent of each
+match can be different and is never shown to the coach.
 """
 
 from __future__ import annotations
 
 import json
-import math
 import random
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -41,6 +39,7 @@ from soccer_coach.solver.learned_model import (
     STATE_FEATURES,
     NeuralTransitionModel,
     fit_model,
+    greedy_index,
     q_of,
     q_tensor,
 )
@@ -78,7 +77,9 @@ class Choice:
 class OnlineCoach:
     scheme: RewardScheme
     sub_cost: float = 0.02
-    temperature: float = 0.02
+    explore: float = 0.1  # exploration rate once experienced
+    explore_start: float = 0.5  # exploration rate of an untrained coach
+    explore_halflife: float = 50.0  # matches until the extra exploration halves
     fit_steps: int = 150
     lr: float = 3e-3
     net: MLP = field(default_factory=untrained_net)
@@ -94,27 +95,49 @@ class OnlineCoach:
         self.model = NeuralTransitionModel(self.net)
         self.q = q_tensor(self.model, self.scheme, self.sub_cost)
 
+    @property
+    def epsilon(self) -> float:
+        """Current exploration rate: high while the coach knows little, then `explore`."""
+        decay = 0.5 ** (len(self.matches) / self.explore_halflife)
+        return self.explore + (self.explore_start - self.explore) * decay
+
     def choices(self, s: State) -> tuple[Choice, ...]:
-        """Every legal decision with its choice probability and Q, most likely first."""
+        """Every legal decision with Q and how likely the coach is to take it, best first.
+
+        The best decision (ties share it) gets 1 - epsilon; exploration spreads epsilon
+        evenly over all legal decisions.
+        """
         row = q_of(self.q, s)
         qs = [(a, float(row[k])) for k, a in enumerate(ACTIONS) if np.isfinite(row[k])]
         best = max(q for _, q in qs)
-        weights = [math.exp((q - best) / self.temperature) for _, q in qs]
-        total = sum(weights)
-        out = [Choice(a, w / total, q) for (a, q), w in zip(qs, weights, strict=True)]
-        return tuple(sorted(out, key=lambda c: -c.probability))
+        top = [a for a, q in qs if q >= best - 1e-12]
+        eps = self.epsilon
+        out = [Choice(a, eps / len(qs) + (1 - eps) * (a in top) / len(top), q) for a, q in qs]
+        return tuple(sorted(out, key=lambda c: (-c.q, -c.probability)))
+
+    def outcome_probs(self, s: State, a: Action) -> tuple[float, float]:
+        """The coach's belief: P(we score), P(they score) in the next 5 minutes."""
+        score = self.model.head_probabilities(s, a)[0]
+        return float(score[2]), float(score[0])
+
+    def policy_index(self) -> np.ndarray:
+        """Best decision per situation as an index tensor (for fast exact evaluation)."""
+        return greedy_index(self.q)
 
     def greedy_policy(self) -> dict[State, Action]:
-        """Most likely decision in every state (to measure how good the coach has become)."""
+        """Best decision in every state."""
         return {s: self.choices(s)[0].action for s in TABLE.states if not s.is_terminal}
 
     def start_match(self, seed: int) -> None:
-        """Same seed -> same random draws, so any change in decisions comes from learning."""
+        """Same seed -> same exploration draws, so changes in decisions come from learning."""
         self._rng = random.Random(f"coach-{seed}")
 
     def act(self, s: State) -> Action:
         options = self.choices(s)
-        return self._rng.choices([c.action for c in options], [c.probability for c in options])[0]
+        if self._rng.random() < self.epsilon:
+            return self._rng.choice(options).action
+        best = options[0].q
+        return self._rng.choice([c.action for c in options if c.q >= best - 1e-12])
 
     def advisor(self, s: State) -> tuple[tuple[Action, float, float], ...]:
         return tuple((c.action, c.q, c.probability) for c in self.choices(s))
@@ -145,7 +168,7 @@ class OnlineCoach:
         path = directory / "matches.jsonl"
         path.unlink(missing_ok=True)
         record_matches(path, self.matches, coach="online")
-        meta = {"temperature": self.temperature, "sub_cost": self.sub_cost}
+        meta = {"explore": self.explore, "sub_cost": self.sub_cost}
         (directory / "settings.json").write_text(json.dumps(meta), encoding="utf-8")
 
     @classmethod
