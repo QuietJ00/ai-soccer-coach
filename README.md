@@ -56,4 +56,24 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 득점·실점·퇴장은 전이모델이 정하고(같은 seed의 `simulate_match`와 상태 궤적이 동일), 경기장은 그 결과를 연출한다.
 터미널 폭이 108칸보다 좁으면 패널이 경기장 아래로 간다. `--no-anim`은 주요 장면만 출력한다.
 
+### 이전 경기로 학습하는 코치 (딥러닝)
+```bash
+.venv/bin/python -m soccer_coach.solver.train                  # model-based, 20000경기 (~45초)
+.venv/bin/python -m soccer_coach.solver.train --resume         # 이어서 더 학습
+.venv/bin/python -m soccer_coach.solver.train --method dqn     # model-free DQN 비교 (~100초)
+.venv/bin/python -m soccer_coach.sim.live --coach learned --record   # 학습 코치로 경기, 기록 추가
+```
+학습 코치는 전이확률을 모르고 **경기 결과만** 본다. 둔 경기는 전부 `runs/matches.jsonl`에 쌓이고
+(`live --record`로 본 경기도 포함), 학습할 때마다 그 전체 기록을 쓴다.
+
+| 방법 | 학습하는 것 | 20000경기 후 기대 승점 |
+|---|---|---|
+| model-based (기본) | 신경망이 (상황, 결정) → 5분 뒤 득점·실점·퇴장·피로 확률을 예측, 그 모델을 value iteration으로 계획 | ≈1.36 (최적의 99%) |
+| DQN | 신경망 Q(s,a)를 경기 결과로 직접 학습 (experience replay, target network, Double DQN) | ≈1.22–1.26 (40000경기) |
+| 참고: MDP (모델을 다 앎) / 최고 베이스라인 | | 1.378 / 1.259 |
+
+DQN이 느린 이유: 승점(3/1/0)의 잡음에 비해 행동 간 Q값 차이가 0.003점 정도로 작아서, 결과만으로는
+구분하기 어렵다. 5분마다 라벨이 생기는 model-based 쪽이 훨씬 적은 경기로 배운다.
+신경망은 numpy로 직접 구현했다 (새 의존성 없음).
+
 지금은 손으로 정한 toy 모델(`mdp/toy_model.py`)을 쓴다. 데이터로 추정한 모델이 들어오면 교체된다.

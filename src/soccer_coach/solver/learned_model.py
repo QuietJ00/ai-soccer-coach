@@ -1,0 +1,247 @@
+"""Model-based learning: a neural network learns what happens next from played matches.
+
+Lecture: model-based learning = estimate T(s, a, s') from experience, then solve the MDP
+with the estimate. Here the estimate is a neural network that reads (state, action) and
+predicts three things about the next 5 minutes:
+
+- score difference change   -1 / 0 / +1   (clipped like the state)
+- man advantage change      -1 / 0 / +1
+- next fatigue level        LOW / MID / HIGH
+
+The heads are treated as independent and multiplied into a TransitionModel, which value
+iteration then solves exactly. Each 5-minute step is one labelled example, so this needs
+far fewer matches than learning Q-values from final results (see `dqn.py`).
+The reward is known by design (it is our objective), only the dynamics are learned.
+"""
+
+from __future__ import annotations
+
+import random
+from collections import defaultdict
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from soccer_coach.mdp.reward import RewardScheme
+from soccer_coach.mdp.spaces import (
+    Action,
+    Fatigue,
+    Policy,
+    State,
+    SubType,
+    clip_score_diff,
+    initial_state,
+)
+from soccer_coach.mdp.transition import TransitionModel
+from soccer_coach.sim.history import Trajectory, to_transitions
+from soccer_coach.sim.simulate import sample_next
+from soccer_coach.solver.dqn import (
+    ACTION_INDEX,
+    ACTIONS,
+    N_ACTIONS,
+    N_FEATURES,
+    TABLE,
+    CurvePoint,
+    Transition,
+    random_start,
+)
+from soccer_coach.solver.nn import MLP, Adam
+from soccer_coach.solver.value_iteration import evaluate_policy, solve
+
+# Domain assumption: how many substitutions are left limits what the coach may do, but
+# does not change what happens on the pitch in the next 5 minutes. Leaving those two
+# features out pools the data of all subs_left values (six times more data per situation)
+# and stops the planner from exploiting noise in rarely seen cells.
+STATE_FEATURES = [i for i in range(N_FEATURES) if i not in (6, 7)]
+N_IN = len(STATE_FEATURES) + N_ACTIONS
+HEADS = 3  # score change, man-advantage change, next fatigue; 3 classes each
+DELTAS = (-1, 0, 1)
+
+
+def encode_pairs(s_idx: np.ndarray, a_idx: np.ndarray) -> np.ndarray:
+    n_state = len(STATE_FEATURES)
+    x = np.zeros((len(s_idx), N_IN))
+    x[:, :n_state] = TABLE.x[s_idx][:, STATE_FEATURES]
+    x[np.arange(len(s_idx)), n_state + a_idx] = 1.0
+    return x
+
+
+def labels(s: State, s2: State) -> tuple[int, int, int]:
+    return s2.score_diff - s.score_diff + 1, s2.man_adv - s.man_adv + 1, int(s2.fatigue)
+
+
+def softmax_heads(logits: np.ndarray) -> np.ndarray:
+    """(n, 9) logits -> (n, 3, 3) probabilities, one softmax per head."""
+    z = logits.reshape(len(logits), HEADS, 3)
+    z = np.exp(z - z.max(axis=2, keepdims=True))
+    return z / z.sum(axis=2, keepdims=True)
+
+
+class NeuralTransitionModel:
+    """Implements `soccer_coach.mdp.transition.TransitionModel` with a learned network."""
+
+    def __init__(self, net: MLP) -> None:
+        self.net = net
+        s_idx = np.repeat(np.arange(len(TABLE.states)), N_ACTIONS)
+        a_idx = np.tile(np.arange(N_ACTIONS), len(TABLE.states))
+        probs = softmax_heads(net.predict(encode_pairs(s_idx, a_idx)))
+        self._probs = probs.reshape(len(TABLE.states), N_ACTIONS, HEADS, 3)
+
+    def head_probabilities(self, state: State, action: Action) -> np.ndarray:
+        return self._probs[TABLE.index[state], ACTION_INDEX[action]]
+
+    def outcomes(self, state: State, action: Action) -> list[tuple[State, float]]:
+        if state.is_terminal:
+            raise ValueError("no transitions from a terminal state")
+        if action.sub is not SubType.NONE and state.subs_left == 0:
+            raise ValueError("no substitutions left")
+        p_score, p_man, p_fatigue = self.head_probabilities(state, action)
+        subs_left = state.subs_left - (action.sub is not SubType.NONE)
+        merged: dict[State, float] = defaultdict(float)
+        for ds, ps in zip(DELTAS, p_score, strict=True):
+            for dm, pm in zip(DELTAS, p_man, strict=True):
+                for fatigue, pf in zip(Fatigue, p_fatigue, strict=True):
+                    nxt = State(
+                        t=state.t + 1,
+                        score_diff=clip_score_diff(state.score_diff + ds),
+                        subs_left=subs_left,
+                        man_adv=max(-1, min(1, state.man_adv + dm)),
+                        fatigue=fatigue,
+                    )
+                    merged[nxt] += ps * pm * pf
+        return list(merged.items())
+
+
+def fit_model(
+    transitions: Sequence[Transition],
+    *,
+    hidden: Sequence[int] = (64,),
+    steps: int = 6000,
+    batch: int = 1024,
+    lr: float = 3e-3,
+    lr_end: float = 1e-4,
+    seed: int = 0,
+    net: MLP | None = None,
+) -> tuple[NeuralTransitionModel, float]:
+    """Fit the network by cross-entropy on (s, a) -> s'. Returns the model and final loss.
+
+    The learning rate decays to `lr_end`: the planner reacts to probability errors of a
+    few tenths of a percent, so the last weights must not jitter.
+    """
+    rng = np.random.default_rng(seed)
+    s_idx = np.array([TABLE.index[s] for s, _, _, _ in transitions])
+    a_idx = np.array([ACTION_INDEX[a] for _, a, _, _ in transitions])
+    y = np.array([labels(s, s2) for s, _, _, s2 in transitions])
+    x = encode_pairs(s_idx, a_idx)
+    net = net or MLP(N_IN, hidden, HEADS * 3, seed)
+    opt = Adam(net, lr)
+    losses = []
+    for step in range(steps):
+        opt.lr = lr * (lr_end / lr) ** (step / max(1, steps - 1))  # exponential decay
+        k = rng.integers(0, len(x), batch)
+        logits, acts = net.forward(x[k])
+        p = softmax_heads(logits)
+        target = np.zeros_like(p)
+        for h in range(HEADS):
+            target[np.arange(batch), h, y[k, h]] = 1.0
+        losses.append(-np.mean(np.sum(np.log(p + 1e-12) * target, axis=(1, 2))))
+        d_out = ((p - target) / batch).reshape(batch, HEADS * 3)
+        opt.step(net, *net.backward(acts, d_out))
+    return NeuralTransitionModel(net), float(np.mean(losses[-200:]))
+
+
+def play_matches(
+    env: TransitionModel,
+    policy: Policy | None,
+    n: int,
+    rng: random.Random,
+    *,
+    epsilon: float = 0.2,
+    explore_starts: float = 0.5,
+) -> list[Trajectory]:
+    """Play n matches with an epsilon-greedy coach (random coach if policy is None)."""
+    matches: list[Trajectory] = []
+    for _ in range(n):
+        s = random_start(rng) if rng.random() < explore_starts else initial_state()
+        traj: Trajectory = []
+        while not s.is_terminal:
+            legal = np.flatnonzero(TABLE.legal[TABLE.index[s]])
+            explore = policy is None or rng.random() < epsilon
+            a = ACTIONS[rng.choice(legal)] if explore else policy[s]
+            traj.append((s, a))
+            s = sample_next(env.outcomes(s, a), rng)
+        traj.append((s, None))
+        matches.append(traj)
+    return matches
+
+
+@dataclass
+class ModelBasedConfig:
+    rounds: int = 8
+    matches_per_round: int = 500
+    epsilon: float = 0.2
+    explore_starts: float = 0.5
+    hidden: tuple[int, ...] = (64,)
+    fit_steps: int = 6000
+    sub_cost: float = 0.02
+    seed: int = 0
+
+
+@dataclass
+class ModelBasedResult:
+    model: NeuralTransitionModel
+    policy: Policy
+    curve: list[CurvePoint]
+    matches: list[Trajectory]  # the matches played in this run (to record as history)
+
+
+def train_model_based(
+    env: TransitionModel,
+    scheme: RewardScheme,
+    cfg: ModelBasedConfig | None = None,
+    *,
+    history: Iterable[Transition] = (),
+    net: MLP | None = None,
+    optimal: Policy | None = None,
+    on_eval: Callable[[CurvePoint], None] | None = None,
+) -> ModelBasedResult:
+    """Each round: play matches with the current coach, refit the model on every match
+    so far (plus `history`), re-plan with value iteration. `env` is only the opponent we
+    play against; the coach sees nothing but the match outcomes. With `net` (an earlier
+    run) the first round is already played by that coach."""
+    cfg = cfg or ModelBasedConfig()
+    rng = random.Random(cfg.seed)
+    data = list(history)
+    policy: Policy | None = None
+    if net is not None:
+        policy = solve(NeuralTransitionModel(net), scheme, cfg.sub_cost)[1]
+    curve: list[CurvePoint] = []
+    played: list[Trajectory] = []
+    model = None
+    for r in range(cfg.rounds):
+        new = play_matches(
+            env,
+            policy,
+            cfg.matches_per_round,
+            rng,
+            epsilon=cfg.epsilon,
+            explore_starts=cfg.explore_starts,
+        )
+        played += new
+        data += to_transitions(new, scheme, cfg.sub_cost)
+        model, loss = fit_model(
+            data, hidden=cfg.hidden, steps=cfg.fit_steps, seed=cfg.seed + r, net=net
+        )
+        net = model.net
+        _, policy = solve(model, scheme, cfg.sub_cost)
+        value = evaluate_policy(env, policy, scheme, cfg.sub_cost)[initial_state()]
+        agree = float("nan")
+        if optimal is not None:
+            agree = sum(policy[s] == a for s, a in optimal.items()) / len(optimal)
+        point = CurvePoint((r + 1) * cfg.matches_per_round, cfg.epsilon, value, agree, loss)
+        curve.append(point)
+        if on_eval:
+            on_eval(point)
+    assert model is not None and policy is not None
+    return ModelBasedResult(model, policy, curve, played)
