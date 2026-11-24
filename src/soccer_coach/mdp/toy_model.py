@@ -1,0 +1,147 @@
+"""Toy transition model with hand-set goal rates (for the interim report, before data lands).
+
+One step = 5 minutes. Within a step, independently:
+- we score with prob 1 - exp(-lambda_us), they score with prob 1 - exp(-lambda_them)
+- our fatigue rises one level with prob `fatigue_rise_prob` (a substitution first lowers it)
+- a red card for us or for them with small probability
+"""
+
+from __future__ import annotations
+
+import math
+from collections import defaultdict
+from dataclasses import dataclass, field
+
+from soccer_coach.mdp.spaces import (
+    N_STEPS,
+    Action,
+    Fatigue,
+    Stance,
+    State,
+    SubType,
+    clip_score_diff,
+)
+
+
+def _stance_default(defensive: float, balanced: float, attacking: float) -> dict[Stance, float]:
+    return {Stance.DEFENSIVE: defensive, Stance.BALANCED: balanced, Stance.ATTACKING: attacking}
+
+
+@dataclass(frozen=True)
+class ToyParams:
+    # ~1.35 goals per team per 90 minutes -> per 5-minute step
+    base_rate: float = 1.35 / N_STEPS
+    # stance multipliers: attacking scores more but also concedes more
+    stance_us: dict[Stance, float] = field(default_factory=lambda: _stance_default(0.55, 1.0, 1.5))
+    stance_them: dict[Stance, float] = field(
+        default_factory=lambda: _stance_default(0.6, 1.0, 1.45)
+    )
+    # game-state effect: the trailing opponent pushes harder (per goal of lead)
+    score_effect_them: float = 0.12
+    # man advantage (+1 = they are a player down)
+    man_adv_us: float = 0.35
+    man_adv_them: float = 0.30
+    # our fatigue lowers our attack and helps theirs
+    fatigue_us: dict[Fatigue, float] = field(
+        default_factory=lambda: {Fatigue.LOW: 1.0, Fatigue.MID: 0.9, Fatigue.HIGH: 0.78}
+    )
+    fatigue_them: dict[Fatigue, float] = field(
+        default_factory=lambda: {Fatigue.LOW: 1.0, Fatigue.MID: 1.1, Fatigue.HIGH: 1.25}
+    )
+    fatigue_rise_prob: float = 1 / 6  # about one level every 30 minutes
+    # extra effect of the substitution type during the step it is made
+    sub_us: dict[SubType, float] = field(
+        default_factory=lambda: {
+            SubType.NONE: 1.0,
+            SubType.LIKE_FOR_LIKE: 1.0,
+            SubType.ATTACKING: 1.15,
+            SubType.DEFENSIVE: 0.9,
+        }
+    )
+    sub_them: dict[SubType, float] = field(
+        default_factory=lambda: {
+            SubType.NONE: 1.0,
+            SubType.LIKE_FOR_LIKE: 1.0,
+            SubType.ATTACKING: 1.1,
+            SubType.DEFENSIVE: 0.85,
+        }
+    )
+    red_card_prob_us: float = 0.004
+    red_card_prob_them: float = 0.004
+
+
+class ToyTransitionModel:
+    """Implements `soccer_coach.mdp.transition.TransitionModel`."""
+
+    def __init__(self, params: ToyParams | None = None) -> None:
+        self.params = params or ToyParams()
+
+    def goal_rates(self, state: State, action: Action) -> tuple[float, float]:
+        """Expected goals (ours, theirs) in one step, given the fatigue after the substitution."""
+        p = self.params
+        fatigue = _fatigue_after_sub(state.fatigue, action.sub)
+        lam_us = (
+            p.base_rate
+            * p.stance_us[action.stance]
+            * (1 + p.man_adv_us * state.man_adv)
+            * p.fatigue_us[fatigue]
+            * p.sub_us[action.sub]
+        )
+        lam_them = (
+            p.base_rate
+            * p.stance_them[action.stance]
+            * max(0.2, 1 + p.score_effect_them * state.score_diff)
+            * max(0.2, 1 - p.man_adv_them * state.man_adv)
+            * p.fatigue_them[fatigue]
+            * p.sub_them[action.sub]
+        )
+        return lam_us, lam_them
+
+    def outcomes(self, state: State, action: Action) -> list[tuple[State, float]]:
+        if state.is_terminal:
+            raise ValueError("no transitions from a terminal state")
+        if action.sub is not SubType.NONE and state.subs_left == 0:
+            raise ValueError("no substitutions left")
+        p = self.params
+        lam_us, lam_them = self.goal_rates(state, action)
+        p_us = 1 - math.exp(-lam_us)
+        p_them = 1 - math.exp(-lam_them)
+        goals = [
+            (0, (1 - p_us) * (1 - p_them)),
+            (1, p_us * (1 - p_them)),
+            (-1, (1 - p_us) * p_them),
+            (0, p_us * p_them),
+        ]
+
+        base_fatigue = _fatigue_after_sub(state.fatigue, action.sub)
+        if base_fatigue is Fatigue.HIGH:
+            fatigues = [(base_fatigue, 1.0)]
+        else:
+            fatigues = [
+                (base_fatigue, 1 - p.fatigue_rise_prob),
+                (Fatigue(base_fatigue + 1), p.fatigue_rise_prob),
+            ]
+
+        p_red_none = 1 - p.red_card_prob_us - p.red_card_prob_them
+        reds = [(0, p_red_none), (-1, p.red_card_prob_us), (1, p.red_card_prob_them)]
+
+        subs_left = state.subs_left - (action.sub is not SubType.NONE)
+        merged: dict[State, float] = defaultdict(float)
+        for d_goal, pg in goals:
+            for fatigue, pf in fatigues:
+                for d_red, pr in reds:
+                    nxt = State(
+                        t=state.t + 1,
+                        score_diff=clip_score_diff(state.score_diff + d_goal),
+                        subs_left=subs_left,
+                        man_adv=max(-1, min(1, state.man_adv + d_red)),
+                        fatigue=fatigue,
+                    )
+                    merged[nxt] += pg * pf * pr
+        return list(merged.items())
+
+
+def _fatigue_after_sub(fatigue: Fatigue, sub: SubType) -> Fatigue:
+    if sub is SubType.NONE or fatigue is Fatigue.LOW:
+        return fatigue
+    return Fatigue(fatigue - 1)
