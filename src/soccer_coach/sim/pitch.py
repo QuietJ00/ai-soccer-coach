@@ -59,7 +59,9 @@ SUB_KO = {
 STANCE_KO = {Stance.DEFENSIVE: "수비적", Stance.BALANCED: "균형", Stance.ATTACKING: "공격적"}
 
 PolicyLike = Policy | Callable[[State], Action]
-Advisor = Callable[[State], tuple[tuple[Action, float], ...]]
+# (action, Q) or (action, Q, choice probability) for every legal action, best first
+Option = tuple[Action, float] | tuple[Action, float, float]
+Advisor = Callable[[State], tuple[Option, ...]]
 
 
 @dataclass
@@ -102,7 +104,7 @@ class Frame:
     minute: int
     state: State  # MDP state at the start of this 5-minute step (final state at the end)
     action: Action | None
-    options: tuple[tuple[Action, float], ...]  # Q-values of the legal actions, best first
+    options: tuple[Option, ...]  # Q-values (and choice probabilities) of the legal actions
     formation: str
     tokens: tuple[Token, ...]
     ball: tuple[int, int]
@@ -209,7 +211,7 @@ class MatchEngine:
         yield self._frame(90, s, None, (), "경기 종료", f"경기 종료 - {result}", final=True)
 
     # ---------------------------------------------------------- MDP glue
-    def _options(self, s: State) -> tuple[tuple[Action, float], ...]:
+    def _options(self, s: State) -> tuple[Option, ...]:
         if self.advisor is not None:
             return self.advisor(s)
         if self.values is None:
@@ -449,7 +451,7 @@ class MatchEngine:
         minute: int,
         s: State,
         a: Action | None,
-        options: tuple[tuple[Action, float], ...],
+        options: tuple[Option, ...],
         commentary: str,
         banner: str,
         decision: bool = False,

@@ -116,11 +116,13 @@ def render_panel(
         start = s.t * STEP_MINUTES
         lines.append(f"[코치: {coach_name}] {start}'~{start + STEP_MINUTES}'")
         shown = list(frame.options[:3])
-        if frame.action is not None and all(a != frame.action for a, _ in shown):
+        if frame.action is not None and all(o[0] != frame.action for o in shown):
             shown += [o for o in frame.options if o[0] == frame.action]
-        for a, q in shown:
+        for option in shown:
+            a, q = option[0], option[1]
             mark = ">" if a == frame.action else " "
-            lines.append(f" {mark} " + pad(describe(a), 28) + f"{q:.2f}")
+            prob = f"{option[2]:>4.0%}  " if len(option) == 3 else ""
+            lines.append(f" {mark} " + pad(describe(a), 28) + prob + f"{q:.2f}")
         if not shown and frame.action is not None:
             lines.append(" > " + describe(frame.action))
         lines.append(f"   ({note or unit + ' = 지금부터 경기 끝까지의 기대값'})")

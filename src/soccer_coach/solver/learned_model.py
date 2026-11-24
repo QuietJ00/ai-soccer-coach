@@ -23,8 +23,12 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from soccer_coach.mdp.reward import RewardScheme
+from soccer_coach.mdp.reward import RewardScheme, terminal_reward
 from soccer_coach.mdp.spaces import (
+    MAX_SUBS,
+    N_STEPS,
+    SCORE_DIFF_MAX,
+    SCORE_DIFF_MIN,
     Action,
     Fatigue,
     Policy,
@@ -245,3 +249,51 @@ def train_model_based(
             on_eval(point)
     assert model is not None and policy is not None
     return ModelBasedResult(model, policy, curve, played)
+
+
+# --------------------------------------------------------------------------------------
+# Fast planning on the learned model: the same backward induction as
+# `value_iteration.solve`, vectorised over the state grid with numpy (~50x faster), so a
+# coach can re-plan after every single match.
+
+_DIFFS = np.arange(SCORE_DIFF_MIN, SCORE_DIFF_MAX + 1)
+_GRID = (len(_DIFFS), MAX_SUBS + 1, 3, len(Fatigue))  # score diff, subs left, man adv, fatigue
+
+
+def q_tensor(model: NeuralTransitionModel, scheme: RewardScheme, sub_cost: float) -> np.ndarray:
+    """Q[t, diff, subs, man, fatigue, action] for t < N_STEPS (-inf for illegal actions)."""
+    nd, ns, nm, nf = _GRID
+    idx = np.empty((N_STEPS + 1, *_GRID), dtype=np.int64)
+    for s, i in TABLE.index.items():
+        idx[s.t, s.score_diff - SCORE_DIFF_MIN, s.subs_left, s.man_adv + 1, s.fatigue] = i
+    probs = model._probs  # (n_states, N_ACTIONS, HEADS, 3)
+    sub_used = np.array([a.sub is not SubType.NONE for a in ACTIONS])
+    reward = np.where(sub_used, -sub_cost, 0.0)
+    d2 = np.clip(np.arange(nd)[:, None] + np.array(DELTAS)[None, :], 0, nd - 1)  # (nd, 3)
+    m2 = np.clip(np.arange(nm)[:, None] + np.array(DELTAS)[None, :], 0, nm - 1)  # (nm, 3)
+    s2 = np.arange(ns)[:, None] - sub_used[None, :]  # (ns, A); -1 = illegal
+    legal = s2 >= 0
+    s2 = np.maximum(s2, 0)
+
+    terminal = np.array([terminal_reward(int(d), scheme) for d in _DIFFS])
+    v_next = np.broadcast_to(terminal[:, None, None, None], _GRID).copy()
+    q = np.empty((N_STEPS, *_GRID, N_ACTIONS))
+    for t in reversed(range(N_STEPS)):
+        # g[d, sb, m, a, ds, dm, f'] = V_{t+1}(clip(d+ds), sb', clip(m+dm), f')
+        g = v_next[
+            d2[:, None, None, None, :, None, None],
+            s2[None, :, None, :, None, None, None],
+            m2[None, None, :, None, None, :, None],
+            np.arange(nf)[None, None, None, None, None, None, :],
+        ]
+        p = probs[idx[t]]  # (nd, ns, nm, nf, A, HEADS, 3)
+        exp = np.einsum(
+            "dsmfai,dsmfaj,dsmfak,dsmaijk->dsmfa", p[..., 0, :], p[..., 1, :], p[..., 2, :], g
+        )
+        q[t] = np.where(legal[None, :, None, None, :], exp + reward, -np.inf)
+        v_next = q[t].max(axis=-1)
+    return q
+
+
+def q_of(q: np.ndarray, s: State) -> np.ndarray:
+    return q[s.t, s.score_diff - SCORE_DIFF_MIN, s.subs_left, s.man_adv + 1, s.fatigue]
