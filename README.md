@@ -11,7 +11,7 @@ src/soccer_coach/
   sim/      Monte Carlo 시뮬레이션, 베이스라인 정책
   data/     StatsBomb Open Data → 5분 구간 테이블, 득점률 추정
   viz/      정책 히트맵, 발표용 그림
-docs/       MDP_SPEC.md (설계), DECISIONS.md (계약 변경 기록)
+docs/       MDP_SPEC.md (설계), DECISIONS.md (계약 변경 기록), ROADMAP.md (영상 연동 로드맵)
 ```
 
 ## 멀티 에이전트 개발
