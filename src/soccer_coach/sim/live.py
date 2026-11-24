@@ -4,10 +4,12 @@
     python -m soccer_coach.sim.live --speed 3 --seed 7     # faster, another match
     python -m soccer_coach.sim.live --minute 60 --score 0-1 --subs 2
     python -m soccer_coach.sim.live --coach chase_or_protect
+    python -m soccer_coach.sim.live --coach learned --record   # learned coach, save the match
 
 Blue = us (attacking ->), red = them, yellow = ball carrier, dim number = tired player.
 The right panel shows the coach's decision for the current 5 minutes and the Q-values of
-the alternatives, computed from the same MDP the coach was solved on.
+the alternatives: from the solved MDP, or the learned coach's own estimates
+(`--coach learned` / `dqn`, trained with `python -m soccer_coach.solver.train`).
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import shutil
 import sys
 import time
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 from typing import TextIO
 
 from soccer_coach.mdp.reward import RewardScheme
@@ -24,8 +27,11 @@ from soccer_coach.mdp.spaces import MAX_SUBS, N_STEPS, STEP_MINUTES, State, clip
 from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.sim.baselines import BASELINES
 from soccer_coach.sim.demo import BASELINE_KO, FATIGUE_KO, describe, pad, typical_fatigue
+from soccer_coach.sim.history import DEFAULT_PATH, record_match
 from soccer_coach.sim.pitch import COLS, GOAL_ROWS, ROWS, US, Frame, MatchEngine
 from soccer_coach.solver.value_iteration import solve
+
+LEARNED = {"learned": "model", "dqn": "dqn"}  # --coach name -> training method
 
 CELL = 3
 PANEL_WIDTH = 42
@@ -91,7 +97,9 @@ def _cell(col: int, row: int, token, ball: tuple[int, int], color: bool) -> str:
     return bg + (LINE_FG + " : " if halfway else "   ") + RESET
 
 
-def render_panel(frame: Frame, scheme: RewardScheme, coach_name: str, color: bool) -> list[str]:
+def render_panel(
+    frame: Frame, scheme: RewardScheme, coach_name: str, color: bool, note: str = ""
+) -> list[str]:
     s = frame.state
     unit = "기대승점" if scheme is RewardScheme.LEAGUE else "기대보상"
     ours = sum(t.side == US for t in frame.tokens)
@@ -115,7 +123,7 @@ def render_panel(frame: Frame, scheme: RewardScheme, coach_name: str, color: boo
             lines.append(f" {mark} " + pad(describe(a), 28) + f"{q:.2f}")
         if not shown and frame.action is not None:
             lines.append(" > " + describe(frame.action))
-        lines.append(f"   ({unit} = 지금부터 경기 끝까지의 기대값)")
+        lines.append(f"   ({note or unit + ' = 지금부터 경기 끝까지의 기대값'})")
         lines.append(f"포메이션 {frame.formation}")
     total_shots = frame.shots
     lines += [
@@ -135,9 +143,10 @@ def render(
     coach_name: str = "MDP",
     color: bool = True,
     layout: str = "side",
+    note: str = "",
 ) -> str:
     pitch = render_pitch(frame, color)
-    panel = render_panel(frame, scheme, coach_name, color)
+    panel = render_panel(frame, scheme, coach_name, color, note)
     head = "  우리(파랑) 공격 방향 →" + " " * 20 + f"{'경기 종료' if frame.final else '중계'}"
     pitch_width = 2 + COLS * CELL
     if layout == "side":
@@ -161,6 +170,7 @@ def play(
     color: bool,
     layout: str,
     speed: float = 1.0,
+    note: str = "",
     out: TextIO = sys.stdout,
 ) -> None:
     """Animate in place, or (animate=False) print one frame per decision, goal and red card."""
@@ -168,12 +178,12 @@ def play(
     if not animate:
         for f in frames:
             if f.decision or f.banner or f.final:
-                out.write(render(f, scheme, coach_name, color, layout) + "\n\n")
+                out.write(render(f, scheme, coach_name, color, layout, note) + "\n\n")
         return
     out.write("\x1b[?25l\x1b[2J")
     try:
         for f in frames:
-            screen = render(f, scheme, coach_name, color, layout)
+            screen = render(f, scheme, coach_name, color, layout, note)
             out.write("\x1b[H" + screen.replace("\n", "\x1b[K\n") + "\x1b[K\x1b[J")
             out.flush()
             time.sleep(tick * (6 if f.banner else 2 if f.decision else 1))
@@ -197,7 +207,15 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     parser.add_argument("--scheme", choices=[s.value for s in RewardScheme], default="league")
     parser.add_argument("--seed", type=int, default=3)
     parser.add_argument("--sub-cost", type=float, default=0.02)
-    parser.add_argument("--coach", choices=["mdp", *BASELINES], default="mdp")
+    parser.add_argument("--coach", choices=["mdp", *LEARNED, *BASELINES], default="mdp")
+    parser.add_argument("--weights", type=Path, help="학습 코치 가중치 (기본 runs/coach_*.npz)")
+    parser.add_argument(
+        "--record",
+        type=Path,
+        nargs="?",
+        const=DEFAULT_PATH,
+        help=f"경기를 기록해 학습 데이터로 쓴다 (기본 {DEFAULT_PATH})",
+    )
     parser.add_argument("--minute", type=int, default=0, help="시작 분 (5의 배수)")
     parser.add_argument("--score", type=parse_score, default=(0, 0), help="시작 스코어, 예: 0-1")
     parser.add_argument("--subs", type=int, default=MAX_SUBS, help="남은 교체 수")
@@ -221,14 +239,36 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     scheme = RewardScheme(args.scheme)
     model = ToyTransitionModel()
     values, policy = solve(model, scheme, sub_cost=args.sub_cost)
-    coach = policy if args.coach == "mdp" else BASELINES[args.coach]
-    coach_name = "MDP" if args.coach == "mdp" else BASELINE_KO[args.coach]
+    advisor, note = None, ""
+    if args.coach in LEARNED:
+        from soccer_coach.solver.train import default_weights, load_coach
+
+        path = args.weights or default_weights(LEARNED[args.coach], scheme)
+        if not path.exists():
+            parser.error(
+                f"{path} not found: train first with "
+                f"python -m soccer_coach.solver.train --method {LEARNED[args.coach]}"
+            )
+        loaded = load_coach(path, scheme, args.sub_cost)
+        coach, advisor = loaded.policy, loaded.options
+        coach_name = f"학습({'model-based' if args.coach == 'learned' else 'DQN'})"
+        note = f"코치 추정치, {int(loaded.meta.get('matches', 0))}경기 학습"
+    else:
+        coach = policy if args.coach == "mdp" else BASELINES[args.coach]
+        coach_name = "MDP" if args.coach == "mdp" else BASELINE_KO[args.coach]
 
     t = args.minute // STEP_MINUTES
     gf, ga = args.score
     start = State(t, clip_score_diff(gf - ga), args.subs, 0, typical_fatigue(t))
     engine = MatchEngine(
-        model, coach, values, seed=args.seed, start=start, goals=(gf, ga), sub_cost=args.sub_cost
+        model,
+        coach,
+        values,
+        seed=args.seed,
+        start=start,
+        goals=(gf, ga),
+        sub_cost=args.sub_cost,
+        advisor=advisor,
     )
     play(
         engine.frames(),
@@ -238,8 +278,12 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
         color=tty and not args.no_color,
         layout=layout,
         speed=args.speed,
+        note=note,
         out=out,
     )
+    if args.record:
+        record_match(args.record, engine.trajectory, coach=args.coach, seed=args.seed)
+        out.write(f"경기 기록: {args.record} (다음 학습에 포함됨)\n")
 
 
 if __name__ == "__main__":

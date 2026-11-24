@@ -20,3 +20,6 @@ data/processed/*
 # Local agent settings
 .claude/settings.local.json
 .DS_Store
+
+# Training runs (weights, recorded matches)
+runs/

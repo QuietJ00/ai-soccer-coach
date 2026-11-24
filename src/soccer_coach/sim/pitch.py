@@ -59,6 +59,7 @@ SUB_KO = {
 STANCE_KO = {Stance.DEFENSIVE: "수비적", Stance.BALANCED: "균형", Stance.ATTACKING: "공격적"}
 
 PolicyLike = Policy | Callable[[State], Action]
+Advisor = Callable[[State], tuple[tuple[Action, float], ...]]
 
 
 @dataclass
@@ -154,8 +155,12 @@ class MatchEngine:
         start: State | None = None,
         goals: tuple[int, int] | None = None,
         sub_cost: float = 0.0,
+        advisor: Advisor | None = None,
     ) -> None:
+        """`advisor` gives the coach's own Q estimates for the panel (a learned coach);
+        by default they come from `values` and the true model."""
         self.model = model
+        self.advisor = advisor
         self.act = coach.__getitem__ if isinstance(coach, dict) else coach
         self.values = values
         self.sub_cost = sub_cost
@@ -205,6 +210,8 @@ class MatchEngine:
 
     # ---------------------------------------------------------- MDP glue
     def _options(self, s: State) -> tuple[tuple[Action, float], ...]:
+        if self.advisor is not None:
+            return self.advisor(s)
         if self.values is None:
             return ()
         qs = [(a, q_value(self.model, self.values, s, a, self.sub_cost)) for a in legal_actions(s)]
