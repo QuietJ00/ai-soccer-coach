@@ -12,7 +12,8 @@ class RewardScheme(StrEnum):
     KNOCKOUT = "knockout"  # win 1 / draw 0.5 (penalty shoot-out) / loss 0
 
 
-def terminal_reward(score_diff: int, scheme: RewardScheme) -> float:
+def terminal_reward(score_diff: int, scheme: RewardScheme | str) -> float:
+    scheme = RewardScheme(scheme)  # also accepts "league" / "knockout"
     if scheme is RewardScheme.LEAGUE:
         return 3.0 if score_diff > 0 else 1.0 if score_diff == 0 else 0.0
     if scheme is RewardScheme.KNOCKOUT:
