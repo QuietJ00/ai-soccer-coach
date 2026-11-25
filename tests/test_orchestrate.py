@@ -1,6 +1,7 @@
 """Tests for the pure helpers in scripts/orchestrate.py (no git, gh or agent calls)."""
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -114,3 +115,65 @@ def test_author_prompt_includes_issue_rules_and_feedback():
     text = orch.author_prompt("codex", issue, "codex/6-goal-rates", "", feedback="pytest failed")
     assert "#6" in text and "Fit log λ" in text and "codex/6-goal-rates" in text
     assert "git push" in text and "pytest failed" in text
+
+
+@pytest.mark.parametrize(
+    ("buckets", "state"),
+    [
+        ([], "pending"),
+        (["pass", "skipping"], "pass"),
+        (["pass", "pending"], "pending"),
+        (["pending", "fail"], "fail"),
+        (["cancel"], "fail"),
+    ],
+)
+def test_ci_state(buckets, state):
+    assert orch.ci_state([{"bucket": b} for b in buckets]) == state
+
+
+def test_parse_plan_validates_and_links_items():
+    reply = """계획입니다.
+```json
+{"done": false,
+ "issues": [
+   {"agent": "claude", "title": "[sim] connect data model", "body": "b", "depends_on": [6]},
+   {"agent": "antigravity", "title": "[viz] skipped: not runnable"},
+   {"agent": "codex", "title": "[data] report coefficients", "after": [0, 5]},
+   {"agent": "claude", "title": ""}
+ ],
+ "needs_human": ["발표 리허설"]}
+```"""
+    plan = orch.parse_plan(reply, ["claude", "codex"], max_new=3)
+    assert plan is not None and not plan.done
+    assert [i["title"] for i in plan.issues] == [
+        "[sim] connect data model",
+        "[data] report coefficients",
+    ]
+    assert plan.issues[0]["depends_on"] == [6]
+    assert plan.issues[1]["after"] == [0]  # out-of-range index dropped
+    assert plan.needs_human == ["발표 리허설"]
+
+
+def test_parse_plan_done_and_garbage():
+    assert orch.parse_plan('{"done": true, "issues": []}', ["claude"], 3).done
+    # "done" with leftover issues is not done
+    reply = '{"done": true, "issues": [{"agent": "claude", "title": "x"}]}'
+    assert not orch.parse_plan(reply, ["claude"], 3).done
+    assert orch.parse_plan("no json here", ["claude"], 3) is None
+
+
+def test_parse_plan_caps_issue_count():
+    issues = [{"agent": "claude", "title": f"t{i}"} for i in range(5)]
+    plan = orch.parse_plan(json.dumps({"issues": issues}), ["claude"], max_new=2)
+    assert [i["title"] for i in plan.issues] == ["t0", "t1"]
+
+
+def test_planner_prompt_lists_only_runnable_agents():
+    text = orch.planner_prompt(["codex"], "### 열린 이슈\n#6", "guide body", 3)
+    assert "- codex:" in text and "- claude:" not in text
+    assert "guide body" in text and "#6" in text and "최대 3개" in text
+
+
+def test_auto_merge_requires_reviewer():
+    with pytest.raises(SystemExit):
+        orch.main(["--dry-run", "--auto", "--agents", "codex", "--reviewer", "codex=none"])

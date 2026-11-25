@@ -32,7 +32,9 @@ AI 축구 코치: 선수 교체·전술 결정을 **MDP**로 정의하고, 데�
    git push -u origin HEAD
    gh pr create --fill --title "[<내이름>] #<이슈번호> <요약>" --body "Closes #<이슈번호>"
    ```
-5. **main에 직접 push 금지. PR 머지는 사람(사용자)만 한다.** 다른 에이전트의 브랜치를 수정·force-push하지 않는다.
+5. **main에 직접 push 금지. PR 머지는 사람(사용자)만 한다.**
+   예외: 사용자가 `scripts/orchestrate.py --auto`를 실행하면, 리뷰 APPROVE와 CI 통과를 모두 만족한 PR만
+   오케스트레이터가 자동 머지한다 (`docs/ORCHESTRATOR.md`). 에이전트가 직접 `gh pr merge`를 하지는 않는다. 다른 에이전트의 브랜치를 수정·force-push하지 않는다.
 
 ## 완료 기준 (PR 전 필수)
 ```bash

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Semi-automatic multi-agent orchestrator.
+"""Multi-agent orchestrator.
 
 For each open, unclaimed GitHub issue labelled ``agent:<name>``:
 
@@ -8,12 +8,17 @@ For each open, unclaimed GitHub issue labelled ``agent:<name>``:
       -> gate: area check + ruff + pytest   (retry with the failure log, --max-fix times)
       -> push + open PR
       -> a second agent reviews the diff    (send back for fixes, --max-review times)
-      -> STOP. Merging is always left to the human (AGENTS.md).
+      -> default: STOP, a human merges.
+         --auto: wait for CI (fix failures), merge only on APPROVE + green CI,
+                 then the next round picks up newly unblocked issues; when nothing is
+                 left, a planner agent files the next issues. Stops when the planner
+                 says the project is done, nothing progresses, or --max-rounds is hit.
 
 Usage (from any checkout of the repo):
 
     scripts/orchestrate.py --dry-run                 # show what would run, touch nothing
     scripts/orchestrate.py                           # claude + codex, one issue each
+    scripts/orchestrate.py --auto                    # merge + continue until done
     scripts/orchestrate.py --agents codex --issue 6  # a single issue
     scripts/orchestrate.py --agents antigravity --runner antigravity=claude
 
@@ -85,6 +90,8 @@ GATE_TEXT = ".venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/
 
 MAX_DIFF_CHARS = 150_000
 TAIL_LINES = 80
+CI_POLL_SECONDS = 30
+MERGE_METHODS = ("squash", "merge", "rebase")
 
 _print_lock = threading.Lock()
 
@@ -163,6 +170,68 @@ def eligible_issues(
             continue
         picked.append(issue)
     return picked
+
+
+def ci_state(checks: Sequence[dict]) -> str:
+    """Fold `gh pr checks --json bucket` rows into pass / fail / pending."""
+    buckets = [c.get("bucket", "pending") for c in checks]
+    if not buckets:
+        return "pending"  # the run has not registered yet
+    if any(b in ("fail", "cancel") for b in buckets):
+        return "fail"
+    if any(b == "pending" for b in buckets):
+        return "pending"
+    return "pass"
+
+
+def extract_json(text: str) -> object | None:
+    """The last ```json fenced block, else the outermost {...} in the text."""
+    fenced = re.findall(r"```(?:json)?\s*\n(.*?)```", text, flags=re.S)
+    candidates = [*reversed(fenced)]
+    start, end = text.find("{"), text.rfind("}")
+    if start != -1 and end > start:
+        candidates.append(text[start : end + 1])
+    for raw in candidates:
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+@dataclass
+class Plan:
+    done: bool
+    issues: list[dict]
+    needs_human: list[str]
+
+
+def parse_plan(text: str, agents: Sequence[str], max_new: int) -> Plan | None:
+    """Validate the planner's JSON. Drops issues for agents that cannot run."""
+    data = extract_json(text)
+    if not isinstance(data, dict):
+        return None
+    issues = []
+    for raw in data.get("issues") or []:
+        if not isinstance(raw, dict):
+            continue
+        agent, title = raw.get("agent"), str(raw.get("title") or "").strip()
+        if agent not in agents or not title:
+            continue
+        issues.append(
+            {
+                "agent": agent,
+                "title": title,
+                "body": str(raw.get("body") or "").strip(),
+                "depends_on": [int(d) for d in raw.get("depends_on") or [] if str(d).isdigit()],
+                "after": [int(i) for i in raw.get("after") or [] if str(i).isdigit()],
+            }
+        )
+    issues = issues[:max_new]
+    for i, issue in enumerate(issues):  # "after" may only point at earlier items
+        issue["after"] = [j for j in issue["after"] if 0 <= j < i]
+    needs = [str(x) for x in data.get("needs_human") or []]
+    return Plan(done=bool(data.get("done")) and not issues, issues=issues, needs_human=needs)
 
 
 def tail(text: str, n: int = TAIL_LINES) -> str:
@@ -258,6 +327,53 @@ def review_prompt(agent: str, issue: dict, diff: str) -> str:
     )
 
 
+def planner_prompt(agents: Sequence[str], state: str, guide: str, max_new: int) -> str:
+    areas = "\n".join(f"- {a}: {', '.join(ALLOWED[a])}" for a in agents)
+    today = datetime.now().strftime("%Y-%m-%d")
+    return "\n".join(
+        [
+            "너는 이 저장소의 프로젝트 리드다. 오늘은 " + today + ".",
+            "열린 이슈가 다 처리돼서 다음에 할 작업을 정해야 한다.",
+            "파일은 수정하지 마라 (읽기 전용).",
+            "",
+            "## 먼저 읽을 것",
+            "- AGENTS.md, README.md, docs/MDP_SPEC.md, docs/ 아래 로드맵·발표 자료",
+            "- 아래 '사람이 쓴 작업 지침' (있으면)",
+            "- 최신 코드는 `git show origin/main:<경로>`, `git log origin/main`으로 본다.",
+            "",
+            "## 목표",
+            "COSE361 학기 프로젝트(MDP 축구 코치)를 완성한다: 데이터로 추정한 전이모델 → Value",
+            "Iteration 정책 → 시뮬레이션·베이스라인 비교 → 시각화 → 보고서/발표 자료.",
+            "마감(중간보고 11/30 등)에 가까운 일을 먼저 한다.",
+            "",
+            "## 이슈를 만들 수 있는 에이전트와 영역 (이 밖의 에이전트에게는 배정하지 마라)",
+            areas,
+            "",
+            "## 규칙",
+            f"- 최대 {max_new}개. 각 이슈는 PR 하나, 에이전트 한 번 실행(45분 안)으로 끝날 크기.",
+            "- 이미 열려 있거나 끝난 이슈와 겹치지 않게 한다.",
+            "- 공유 계약 파일(spaces.py, transition.py, MDP_SPEC.md, pyproject.toml) 변경이나",
+            "  사람만 할 수 있는 일(발표, 제출, 과제 해석 결정)은 이슈 대신 needs_human에 적는다.",
+            "- 본문에 완료 조건과 관련 강의 개념을 적는다.",
+            "- 선행 작업이 있으면 depends_on(기존 이슈 번호)",
+            "  또는 after(이 목록 안의 앞 항목 index)를 쓴다.",
+            "- 수업 범위에서 할 일이 더 없으면 done을 true로 하고 issues는 비운다.",
+            "",
+            "## 현재 상태",
+            state,
+            "",
+            "## 사람이 쓴 작업 지침",
+            guide or "(없음)",
+            "",
+            "## 출력 (마지막에 json 블록 하나만)",
+            "```json",
+            '{"done": false, "issues": [{"agent": "claude", "title": "[sim] ...", "body": "...",',
+            '  "depends_on": [6], "after": []}], "needs_human": ["..."]}',
+            "```",
+        ]
+    )
+
+
 # --------------------------------------------------------------------------- shell plumbing
 
 
@@ -270,6 +386,9 @@ class Ctx:
     dry_run: bool
     timeout: int
     max_budget_usd: float | None
+    auto_merge: bool = False
+    merge_method: str = "squash"
+    ci_timeout: int = 30 * 60
 
 
 def sh(
@@ -387,7 +506,6 @@ class Job:
         self.only = only
         self.wt = ctx.worktrees / agent
         self.git_dir = ctx.main_repo / ".git"
-        self.results: list[dict] = []
         self.last_summary = ""
 
     # ---------------------------------------------------------------- logging
@@ -511,10 +629,15 @@ class Job:
     def open_pr(self, issue: dict) -> str:
         n = issue["number"]
         sh(["git", "push", "-u", "origin", "HEAD"], self.wt)
+        merge_note = (
+            "리뷰 APPROVE + CI 통과 시 자동 머지된다."
+            if self.ctx.auto_merge
+            else "머지는 사람이 한다."
+        )
         body = (
             f"Closes #{n}\n\n{self.last_summary or ''}\n\n---\n"
             f"자동 생성: `scripts/orchestrate.py` (작성 {self.runner}, 리뷰 {self.reviewer}). "
-            "머지는 사람이 한다."
+            + merge_note
         )
         url = sh(
             [
@@ -533,7 +656,86 @@ class Job:
         self.log(f"#{n} PR 생성: {url}")
         return url
 
-    def review_loop(self, issue: dict, branch: str, guide: str, pr: str) -> str:
+    def wait_ci(self, pr: str) -> tuple[str, str]:
+        """Poll the PR's checks until they settle. Returns (pass|fail|timeout, failure log)."""
+        deadline = time.monotonic() + self.ctx.ci_timeout
+        time.sleep(CI_POLL_SECONDS)  # give GitHub a moment to register the new run
+        while True:
+            proc = sh(
+                ["gh", "pr", "checks", pr, "--json", "name,bucket,link"], self.wt, check=False
+            )
+            try:
+                checks = json.loads(proc.stdout or "[]")
+            except json.JSONDecodeError:
+                checks = []
+            state = ci_state(checks)
+            if state == "pass":
+                return "pass", ""
+            if state == "fail":
+                return "fail", self.ci_failure_log(checks)
+            if time.monotonic() > deadline:
+                return "timeout", ""
+            time.sleep(CI_POLL_SECONDS)
+
+    def ci_failure_log(self, checks: Sequence[dict]) -> str:
+        logs = []
+        for check in checks:
+            if check.get("bucket") != "fail":
+                continue
+            match = re.search(r"/runs/(\d+)", check.get("link", ""))
+            if match:
+                out = sh(
+                    ["gh", "run", "view", match.group(1), "--log-failed"], self.wt, check=False
+                )
+                logs.append(f"### CI `{check.get('name')}` 실패\n```\n{tail(out.stdout)}\n```")
+        return "\n\n".join(logs) or "CI가 실패했다 (로그를 가져오지 못함)."
+
+    def try_merge(self, pr: str) -> tuple[bool, str]:
+        proc = sh(["gh", "pr", "merge", pr, f"--{self.ctx.merge_method}"], self.wt, check=False)
+        return proc.returncode == 0, tail(proc.stdout + proc.stderr, 10)
+
+    def rebase_onto_main(self) -> bool:
+        """Bring our own branch up to date after another PR merged first."""
+        sh(["git", "fetch", "origin"], self.wt)
+        if sh(["git", "rebase", "origin/main"], self.wt, check=False).returncode != 0:
+            sh(["git", "rebase", "--abort"], self.wt, check=False)
+            return False
+        ok, _ = self.gate()
+        if ok:
+            sh(["git", "push", "--force-with-lease"], self.wt)
+        return ok
+
+    def merge_loop(self, issue: dict, branch: str, guide: str, pr: str) -> tuple[bool, str]:
+        """After review approval: wait for CI, fix CI failures, merge. Never merges red CI."""
+        n = issue["number"]
+        rebased = False
+        for attempt in range(1, self.max_fix + 2):
+            self.log(f"#{n} CI 기다리는 중")
+            state, log = self.wait_ci(pr)
+            if state == "timeout":
+                return False, "CI 시간 초과 — 사람 확인 필요"
+            if state == "fail":
+                self.write_log(f"{n}-ci{attempt}.md", log)
+                self.log(f"#{n} CI 실패 (시도 {attempt}/{self.max_fix + 1})")
+                if attempt > self.max_fix:
+                    return False, "CI 실패가 계속됨 — 사람 확인 필요"
+                if not self.build_until_green(issue, branch, guide, "CI가 실패했다:\n\n" + log):
+                    sh(["git", "push"], self.wt, check=False)
+                    return False, "CI 수정 중 검사 실패 — 사람 확인 필요"
+                sh(["git", "push"], self.wt)
+                continue
+            merged, out = self.try_merge(pr)
+            if merged:
+                self.log(f"#{n} 자동 머지 완료")
+                notify(f"#{n} 자동 머지: {strip_area_tag(issue['title'])}")
+                return True, "자동 머지됨"
+            if rebased or not self.rebase_onto_main():
+                return False, f"머지 실패 (충돌 등) — 사람 확인 필요: {out.splitlines()[-1:]}"
+            rebased = True
+            self.log(f"#{n} main에 맞춰 rebase 후 다시 시도")
+        return False, "머지하지 못함 — 사람 확인 필요"
+
+    def review_loop(self, issue: dict, branch: str, guide: str, pr: str) -> tuple[bool, str]:
         n = issue["number"]
         for rnd in range(1, self.max_review + 1):
             diff = sh(["git", "diff", "origin/main...HEAD"], self.wt).stdout
@@ -548,15 +750,15 @@ class Job:
             sh(["gh", "pr", "comment", pr, "--body-file", "-"], self.wt, stdin=comment)
             self.log(f"#{n} 리뷰 {rnd}회차: {verdict}")
             if verdict == "APPROVE":
-                return "리뷰 통과 — 머지 대기"
+                return True, "리뷰 통과 — 머지 대기"
             if rnd == self.max_review:
                 break
             feedback = "리뷰어가 수정을 요청했다:\n\n" + reply.strip()
             if not self.build_until_green(issue, branch, guide, feedback):
                 sh(["git", "push"], self.wt, check=False)
-                return "리뷰 반영 중 검사 실패 — 사람 확인 필요"
+                return False, "리뷰 반영 중 검사 실패 — 사람 확인 필요"
             sh(["git", "push"], self.wt)
-        return f"리뷰 {self.max_review}회 후에도 수정 요청 — 사람 확인 필요"
+        return False, f"리뷰 {self.max_review}회 후에도 수정 요청 — 사람 확인 필요"
 
     def handle(self, issue: dict, guide: str) -> dict:
         n = issue["number"]
@@ -596,8 +798,10 @@ class Job:
         result["pr"] = self.open_pr(issue)
         if self.reviewer == "none":
             result["status"] = "PR 생성 — 리뷰 생략, 머지 대기"
-        else:
-            result["status"] = self.review_loop(issue, branch, guide, result["pr"])
+            return result
+        approved, result["status"] = self.review_loop(issue, branch, guide, result["pr"])
+        if approved and self.ctx.auto_merge:
+            result["merged"], result["status"] = self.merge_loop(issue, branch, guide, result["pr"])
         return result
 
     def run(self) -> list[dict]:
@@ -618,12 +822,13 @@ class Job:
             self.log("할 수 있는 이슈 없음 (열린 이슈가 없거나 모두 status:in-progress)")
             return []
         guide = self.guide_text()
+        results: list[dict] = []
         for issue in issues:
             try:
-                self.results.append(self.handle(issue, guide))
+                results.append(self.handle(issue, guide))
             except Exception as exc:  # keep other agents running
                 self.log(f"#{issue['number']} 오류: {exc}")
-                self.results.append(
+                results.append(
                     {
                         "agent": self.agent,
                         "issue": issue["number"],
@@ -632,7 +837,7 @@ class Job:
                         "status": f"오류: {str(exc).splitlines()[0]}",
                     }
                 )
-        return self.results
+        return results
 
 
 # --------------------------------------------------------------------------- main
@@ -642,6 +847,102 @@ def notify(message: str) -> None:
     if sys.platform == "darwin":
         script = f'display notification {json.dumps(message)} with title "orchestrate"'
         subprocess.run(["osascript", "-e", script], check=False, capture_output=True)
+
+
+def project_state(ctx: Ctx) -> str:
+    def gh_list(*args: str) -> str:
+        return sh(["gh", *args], ctx.main_repo, check=False).stdout.strip() or "(없음)"
+
+    issue_fmt = '.[] | "#\\(.number) [\\([.labels[].name] | join(","))] \\(.title)"'
+    return "\n".join(
+        [
+            "### 열린 이슈",
+            gh_list(
+                "issue", "list", "--state", "open", "--json", "number,title,labels", "-q", issue_fmt
+            ),
+            "### 최근 닫힌 이슈",
+            gh_list(
+                "issue",
+                "list",
+                "--state",
+                "closed",
+                "--limit",
+                "30",
+                "--json",
+                "number,title,labels",
+                "-q",
+                issue_fmt,
+            ),
+            "### 열린 PR",
+            gh_list(
+                "pr",
+                "list",
+                "--state",
+                "open",
+                "--json",
+                "number,title",
+                "-q",
+                '.[] | "#\\(.number) \\(.title)"',
+            ),
+            "### origin/main 최근 커밋",
+            sh(["git", "log", "--oneline", "-25", "origin/main"], ctx.main_repo).stdout.strip(),
+        ]
+    )
+
+
+def plan_next_issues(ctx: Ctx, agents: Sequence[str], max_new: int, rnd: int) -> Plan | None:
+    """Ask a read-only Claude what to do next, then file its issues on GitHub."""
+    guide = "\n\n".join(
+        f"### {f.name}\n{f.read_text(encoding='utf-8')[:20_000]}"
+        for f in sorted(ctx.prompt_dir.glob("*.md"))
+    )
+    prompt = planner_prompt(agents, project_state(ctx), guide, max_new)
+    (ctx.log_dir / f"plan{rnd}.prompt.md").write_text(prompt, encoding="utf-8")
+    cmd = runner_command(
+        "claude",
+        ctx.main_repo,
+        ctx.main_repo / ".git",
+        Path("unused"),
+        read_only=True,
+        budget=ctx.max_budget_usd,
+    )
+    print(f"{datetime.now():%H:%M:%S} [planner] 다음 작업 계획 중")
+    try:
+        reply = sh(cmd, ctx.main_repo, check=False, stdin=prompt, timeout=ctx.timeout).stdout
+    except subprocess.TimeoutExpired:
+        reply = ""
+    (ctx.log_dir / f"plan{rnd}.out.txt").write_text(reply, encoding="utf-8")
+    plan = parse_plan(reply, agents, max_new)
+    if plan is None:
+        print("[planner] 계획을 읽지 못함 — 멈춤")
+        return None
+    created: list[int] = []
+    for issue in plan.issues:
+        deps = issue["depends_on"] + [created[j] for j in issue["after"] if j < len(created)]
+        body = issue["body"] + "\n\n---\n자동 계획: `scripts/orchestrate.py --auto`"
+        if deps:
+            body += "\n\nDepends on " + ", ".join(f"#{d}" for d in deps)
+        url = sh(
+            [
+                "gh",
+                "issue",
+                "create",
+                "--title",
+                issue["title"],
+                "--body-file",
+                "-",
+                "--label",
+                f"agent:{issue['agent']}",
+            ],
+            ctx.main_repo,
+            stdin=body,
+        ).stdout.strip()
+        created.append(int(url.rstrip("/").rsplit("/", 1)[-1]))
+        print(f"[planner] 이슈 생성 {url}  ({issue['agent']}) {issue['title']}")
+    for item in plan.needs_human:
+        print(f"[planner] 사람이 할 일: {item}")
+    plan.issues = [{**i, "number": n} for i, n in zip(plan.issues, created, strict=False)]
+    return plan
 
 
 def summary_markdown(results: Sequence[dict]) -> str:
@@ -674,7 +975,21 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--max-budget-usd", type=float, default=None, help="claude 1회 실행 비용 상한")
     ap.add_argument("--sequential", action="store_true", help="에이전트를 동시에 말고 차례로")
     ap.add_argument("--dry-run", action="store_true", help="이슈 선택과 명령만 보여주고 실행 안 함")
+    ap.add_argument(
+        "--auto",
+        action="store_true",
+        help="자동 머지 + 다음 라운드 + 이슈 자동 계획 (= --auto-merge --loop --plan)",
+    )
+    ap.add_argument("--auto-merge", action="store_true", help="리뷰 APPROVE + CI 통과 시 머지")
+    ap.add_argument("--loop", action="store_true", help="머지되면 다음 라운드로 계속")
+    ap.add_argument("--plan", action="store_true", help="할 이슈가 없으면 플래너가 새 이슈 생성")
+    ap.add_argument("--max-rounds", type=int, default=8, help="--loop 라운드 상한")
+    ap.add_argument("--max-new-issues", type=int, default=3, help="플래너 1회당 새 이슈 상한")
+    ap.add_argument("--merge-method", choices=MERGE_METHODS, default="squash")
+    ap.add_argument("--ci-timeout", type=int, default=30 * 60, help="CI 대기 상한(초)")
     args = ap.parse_args(argv)
+    if args.auto:
+        args.auto_merge = args.loop = args.plan = True
 
     agents = [a.strip() for a in args.agents.split(",") if a.strip()]
     for a in agents:
@@ -682,6 +997,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             ap.error(f"알 수 없는 에이전트: {a}")
     runners = parse_assignments(args.runner, DEFAULT_RUNNER)
     reviewers = parse_assignments(args.reviewer, DEFAULT_REVIEWER)
+    if args.auto_merge and any(reviewers[a] == "none" for a in agents):
+        ap.error("--auto-merge에는 리뷰가 필요하다 (--reviewer AGENT=none과 함께 쓸 수 없음)")
 
     here = Path(__file__).resolve().parent
     common = sh(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], here).stdout
@@ -697,6 +1014,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         dry_run=args.dry_run,
         timeout=args.timeout,
         max_budget_usd=args.max_budget_usd,
+        auto_merge=args.auto_merge and not args.dry_run,
+        merge_method=args.merge_method,
+        ci_timeout=args.ci_timeout,
     )
     print(f"로그: {log_dir}")
     if not args.dry_run:
@@ -715,18 +1035,55 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         for a in agents
     ]
-    if args.sequential:
-        results = [r for job in jobs for r in job.run()]
-    else:
+    runnable = [job.agent for job in jobs if job.runner != "none"]
+
+    def run_round() -> list[dict]:
+        if args.sequential:
+            return [r for job in jobs for r in job.run()]
         with ThreadPoolExecutor(max_workers=len(jobs) or 1) as pool:
-            results = [r for rs in pool.map(Job.run, jobs) for r in rs]
+            return [r for rs in pool.map(Job.run, jobs) for r in rs]
+
+    results: list[dict] = []
+    stop_reason = "한 라운드 실행 완료"
+    for rnd in range(1, args.max_rounds + 1):
+        if args.loop:
+            print(f"\n===== 라운드 {rnd}/{args.max_rounds} =====")
+            if rnd > 1:
+                sh(["git", "fetch", "origin"], main_repo)
+        batch = run_round()
+        results += batch
+        if not args.loop or args.dry_run:
+            break
+        if any(r.get("merged") for r in batch):
+            continue  # merges may have unblocked dependent issues
+        if batch:
+            stop_reason = "이번 라운드에 머지된 PR이 없음 — 사람 확인 필요한 항목이 남음"
+            break
+        if not args.plan:
+            stop_reason = "할 수 있는 이슈가 없음"
+            break
+        plan = plan_next_issues(ctx, runnable, args.max_new_issues, rnd)
+        if plan is None:
+            stop_reason = "플래너 출력을 읽지 못함"
+            break
+        if plan.done:
+            stop_reason = "플래너 판단: 프로젝트 완료"
+            break
+        if not plan.issues:
+            stop_reason = "플래너가 새 이슈를 만들지 않음"
+            break
+    else:
+        stop_reason = f"--max-rounds {args.max_rounds} 도달"
 
     table = summary_markdown(results)
-    (log_dir / "summary.md").write_text(table + "\n", encoding="utf-8")
+    (log_dir / "summary.md").write_text(f"{table}\n\n종료 이유: {stop_reason}\n", encoding="utf-8")
     print("\n" + table)
-    print("\n머지는 직접 하세요: gh pr list  →  확인 후  gh pr merge <번호>")
+    print(f"\n종료 이유: {stop_reason}")
+    if not ctx.auto_merge:
+        print("머지는 직접 하세요: gh pr list  →  확인 후  gh pr merge <번호>")
     if not args.dry_run:
-        notify(f"오케스트레이터 끝: 이슈 {len(results)}개 처리")
+        merged = sum(1 for r in results if r.get("merged"))
+        notify(f"오케스트레이터 끝: 이슈 {len(results)}개, 머지 {merged}개 — {stop_reason}")
     return 0
 
 
