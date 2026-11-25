@@ -244,6 +244,30 @@ def parse_plan(text: str, agents: Sequence[str], max_new: int) -> Plan | None:
     return Plan(done=bool(data.get("done")) and not issues, issues=issues, needs_human=needs)
 
 
+def branch_issue(agent: str, branch: str) -> int | None:
+    """'codex/6-estimate-goal-rates' -> 6 for that agent's own task branches."""
+    match = re.fullmatch(rf"{re.escape(agent)}/(\d+)-[\w.-]+", branch)
+    return int(match.group(1)) if match else None
+
+
+def first_paragraph(text: str, limit: int = 300) -> str:
+    """First prose paragraph of an agent's final message, skipping marker lines."""
+    for block in re.split(r"\n\s*\n", text.strip()):
+        lines = [ln for ln in block.splitlines() if not re.match(r"\s*(BLOCKED|SUMMARY)\s*:", ln)]
+        para = " ".join(" ".join(lines).split())
+        if para:
+            return para[:limit]
+    return ""
+
+
+def commit_message(agent: str, issue: int, summary: str) -> str:
+    """First line from the agent's SUMMARY (short), full summary in the body."""
+    summary = " ".join(summary.split())
+    subject = summary if len(summary) <= 72 else summary[:69].rstrip() + "..."
+    head = f"[{agent}] #{issue} {subject or 'implement issue'}"
+    return head if subject == summary else f"{head}\n\n{summary}"
+
+
 def tail(text: str, n: int = TAIL_LINES) -> str:
     lines = text.rstrip().splitlines()
     return "\n".join(lines[-n:])
@@ -301,7 +325,8 @@ def author_prompt(
         f"- 수정 가능한 경로: {allowed}",
         f"- 공유 계약 파일은 절대 수정하지 마라: {', '.join(CONTRACT)}",
         f"- 끝내기 전에 완료 기준을 통과시켜라: `{GATE_TEXT}`",
-        f"- 의미 있는 단위로 커밋하라. 커밋 메시지는 `[{agent}] <무엇을 왜>`.",
+        "- **커밋하지 마라** (`git add`/`git commit` 금지). 샌드박스가 .git 쓰기를 막을 수 있다.",
+        "  변경은 작업 디렉터리에 두면 오케스트레이터가 SUMMARY를 메시지로 커밋한다.",
         "- 사람의 결정 없이는 진행할 수 없으면 마지막 줄에 `BLOCKED: <이유>`만 쓰고 멈춰라.",
         "- 다 끝나면 마지막 줄에 `SUMMARY: <무엇을 했는지 한두 문장>`을 써라.",
     ]
@@ -317,7 +342,8 @@ def author_prompt(
         parts += [
             "",
             "## 이전 시도에 대한 피드백 — 이것부터 고쳐라",
-            "이미 커밋된 작업은 브랜치에 남아 있다. 처음부터 다시 하지 말고 아래 문제만 고쳐라.",
+            "이전 작업은 브랜치와 작업 디렉터리에 남아 있다.",
+            "처음부터 다시 하지 말고 아래 문제만 고쳐라.",
             "",
             feedback,
         ]
@@ -679,19 +705,18 @@ class Job:
             return last.read_text(encoding="utf-8")
         return reply
 
-    def commit_leftovers(self, issue: int) -> None:
+    def commit_changes(self, issue: int) -> None:
+        """Agents never commit (sandboxes may block .git); the orchestrator does it for them."""
         if sh(["git", "status", "--porcelain"], self.wt).stdout.strip():
             sh(["git", "add", "-A"], self.wt)
-            sh(
-                ["git", "commit", "-m", f"[{self.agent}] #{issue} commit leftover agent changes"],
-                self.wt,
-            )
-            self.log("에이전트가 커밋하지 않은 변경을 대신 커밋함")
+            message = commit_message(self.agent, issue, self.last_summary)
+            sh(["git", "commit", "-q", "-F", "-"], self.wt, stdin=message)
+            self.log(f"#{issue} 변경 커밋: {message.splitlines()[0]}")
 
     def gate(self) -> tuple[bool, str]:
         changed = sh(["git", "diff", "--name-only", "origin/main...HEAD"], self.wt).stdout.split()
         if not changed:
-            return False, "origin/main 대비 변경이 없다. 이슈를 구현하고 커밋하라."
+            return False, "origin/main 대비 변경이 없다. 이슈를 구현하라."
         report: list[str] = []
         problems = area_violations(self.agent, changed)
         if problems:
@@ -704,8 +729,24 @@ class Job:
                 )
         return not report, "\n\n".join(report)
 
-    def build_until_green(self, issue: dict, branch: str, guide: str, feedback: str | None) -> bool:
+    def build_until_green(
+        self,
+        issue: dict,
+        branch: str,
+        guide: str,
+        feedback: str | None,
+        *,
+        check_first: bool = False,
+    ) -> bool:
         n = issue["number"]
+        if check_first:  # resuming: the work may already be done and only need a commit
+            self.commit_changes(n)
+            ok, report = self.gate()
+            if ok:
+                self.log(f"#{n} 남아 있던 작업이 완료 검사를 통과함")
+                return True
+            self.write_log(f"{n}-gate0.md", report)
+            feedback = "완료 검사가 실패했다:\n\n" + report
         for attempt in range(1, self.max_fix + 2):
             prompt = author_prompt(self.agent, issue, branch, guide, feedback)
             reply = self.run_agent(self.runner, prompt, f"{n}-build{attempt}", read_only=False)
@@ -715,7 +756,7 @@ class Job:
                 self.last_summary = f"BLOCKED: {blocked}"
                 return False
             self.last_summary = parse_marker(reply, "SUMMARY") or self.last_summary
-            self.commit_leftovers(n)
+            self.commit_changes(n)
             ok, report = self.gate()
             if ok:
                 self.log(f"#{n} 완료 검사 통과 (시도 {attempt})")
@@ -896,14 +937,19 @@ class Job:
         )
         sh(["git", "branch", "--unset-upstream"], self.wt, check=False)
         self.log(f"#{n} 시작: {branch}")
-        if not self.build_until_green(issue, branch, guide, None):
+        return self.pipeline(issue, branch, guide, result)
+
+    def pipeline(
+        self, issue: dict, branch: str, guide: str, result: dict, *, resume: bool = False
+    ) -> dict:
+        if not self.build_until_green(issue, branch, guide, None, check_first=resume):
             sh(["git", "push", "-u", "origin", "HEAD"], self.wt, check=False)
             if self.last_summary.startswith("BLOCKED"):
                 result["status"] = self.last_summary
             else:
                 result["status"] = "완료 검사 실패 — 사람 확인 필요 (브랜치 push됨, PR 없음)"
             return result
-        result["pr"] = self.open_pr(issue)
+        result["pr"] = result["pr"] or self.open_pr(issue)
         if self.reviewer == "none":
             result["status"] = "PR 생성 — 리뷰 생략, 머지 대기"
             return result
@@ -911,6 +957,69 @@ class Job:
         if approved and self.ctx.auto_merge:
             result["merged"], result["status"] = self.merge_loop(issue, branch, guide, result["pr"])
         return result
+
+    def started_by_orchestrator(self, n: int) -> bool:
+        """A real (non dry-run) orchestrator run left agent output for this issue."""
+        return any(self.ctx.log_dir.parent.glob(f"*/{self.agent}-{n}-build*.out.txt"))
+
+    def previous_summary(self, n: int) -> str:
+        logs = sorted(
+            self.ctx.log_dir.parent.glob(f"*/{self.agent}-{n}-build*.*.txt"),
+            key=lambda f: f.stat().st_mtime,
+        )
+        for f in reversed(logs):
+            summary = parse_marker(f.read_text(encoding="utf-8", errors="replace"), "SUMMARY")
+            if summary:
+                return summary
+        # No SUMMARY line (e.g. the run ended in BLOCKED): use the final message's first paragraph.
+        for f in reversed([f for f in logs if f.name.endswith(".last.txt")]):
+            paragraph = first_paragraph(f.read_text(encoding="utf-8", errors="replace"))
+            if paragraph:
+                return paragraph
+        return ""
+
+    def try_resume(self) -> dict | None:
+        """Pick up an issue an earlier orchestrator run started but did not finish."""
+        branch = sh(["git", "branch", "--show-current"], self.wt).stdout.strip()
+        n = branch_issue(self.agent, branch)
+        if n is None or not self.started_by_orchestrator(n):
+            return None
+        issue = json.loads(
+            sh(
+                ["gh", "issue", "view", str(n), "--json", "number,title,body,labels,state"],
+                self.ctx.main_repo,
+            ).stdout
+        )
+        if issue.get("state") != "OPEN":
+            return None
+        prs = json.loads(
+            sh(
+                ["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "url"],
+                self.ctx.main_repo,
+            ).stdout
+            or "[]"
+        )
+        result = {
+            "agent": self.agent,
+            "issue": n,
+            "title": issue["title"],
+            "pr": prs[0]["url"] if prs else "",
+            "status": "",
+        }
+        self.last_summary = self.previous_summary(n)
+        if self.ctx.dry_run:
+            self.log(
+                f"[dry-run] #{n} 이어서 진행 예정 (브랜치 {branch}, PR {result['pr'] or '없음'})"
+            )
+            result["status"] = "dry-run (이어서 진행)"
+            return result
+        self.log(f"#{n} 이전 실행에서 멈춘 작업을 이어서 진행 (브랜치 {branch})")
+        try:
+            return self.pipeline(issue, branch, self.guide_text(), result, resume=True)
+        except Exception as exc:
+            self.log(f"#{n} 오류: {exc}")
+            result["status"] = f"오류: {str(exc).splitlines()[0]}"
+            return result
 
     def run(self) -> list[dict]:
         if self.runner == "none":
@@ -927,6 +1036,9 @@ class Job:
         if not self.wt.is_dir():
             self.log(f"worktree 없음: {self.wt} (scripts/setup_worktrees.sh)")
             return []
+        resumed = self.try_resume()
+        if resumed is not None:
+            return [resumed]
         if sh(["git", "status", "--porcelain"], self.wt).stdout.strip():
             self.log("worktree에 커밋 안 된 변경이 있어 건너뜀")
             return []
