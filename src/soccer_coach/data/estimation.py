@@ -2,7 +2,7 @@
 
 COSE361 ML lecture 6 p.35,66-74: maximize
   sum_i [y_i x_i beta - exp(x_i beta) - log Gamma(y_i+1)]
-  - (l2/2) sum_{j != intercept} beta_j**2.
+  - (l2/2) sum_{j != intercept} (beta_j - prior_mean_j)**2.
 The unpenalized intercept preserves the training mean; L2 is a Gaussian prior
 (MAP, lecture 7). Fractional nonnegative xG uses the same score equations as
 Poisson quasi-likelihood. It is not a probability mass function over xG.
@@ -35,14 +35,18 @@ def fit_poisson(
     targets: np.ndarray,
     *,
     l2: float = 1.0,
+    prior_mean: np.ndarray | None = None,
     max_iterations: int = 200,
     tolerance: float = 1e-9,
 ) -> np.ndarray:
     """Fit reference-coded regressors whose first column is an intercept.
 
     L2 multiplies the SUM likelihood, not its mean. Zero-total targets have an
-    intercept-only limiting MLE, represented by the numerical rate floor 1e-12.
+    intercept tending to minus infinity, represented by a numerical floor 1e-12.
     A minimum-norm Newton direction handles unused columns at l2=0.
+    The intercept has a flat prior; all other coefficients have independent
+    Gaussian priors centred on prior_mean (default zero), precision l2. This is
+    MAP smoothing (ML 6 p.35-36 / Deep Learning 7); l2=0 is ordinary MLE.
     """
     x, y = np.asarray(design, dtype=float), np.asarray(targets, dtype=float)
     if x.ndim != 2 or not len(x) or x.shape[1] == 0 or y.shape != (len(x),):
@@ -53,9 +57,14 @@ def fit_poisson(
         raise ValueError("targets must be finite and nonnegative")
     if not math.isfinite(l2) or l2 < 0 or tolerance <= 0 or max_iterations < 1:
         raise ValueError("invalid L2 strength or convergence settings")
+    centre = np.zeros(x.shape[1]) if prior_mean is None else np.asarray(prior_mean, dtype=float)
+    if centre.shape != (x.shape[1],) or not np.isfinite(centre).all():
+        raise ValueError("prior_mean must be a finite vector with one value per feature")
     beta = np.zeros(x.shape[1])
     beta[0] = math.log(max(1e-12, float(y.mean())))
     if y.sum() == 0:
+        if l2 > 0:
+            beta[1:] = centre[1:]
         return beta
     penalty = np.full(x.shape[1], l2)
     penalty[0] = 0
@@ -64,11 +73,12 @@ def fit_poisson(
         eta = x @ coef
         if not np.isfinite(eta).all() or np.max(eta) > 700:
             return math.inf
-        return float(np.sum(np.exp(eta) - y * eta) + 0.5 * np.dot(penalty * coef, coef))
+        delta = coef - centre
+        return float(np.sum(np.exp(eta) - y * eta) + 0.5 * np.dot(penalty * delta, delta))
 
     for _ in range(max_iterations):
         mu = np.exp(x @ beta)
-        gradient = x.T @ (mu - y) + penalty * beta
+        gradient = x.T @ (mu - y) + penalty * (beta - centre)
         if np.max(np.abs(gradient)) <= tolerance * max(1.0, float(y.sum())):
             return beta
         hessian = x.T @ (mu[:, None] * x) + np.diag(penalty)

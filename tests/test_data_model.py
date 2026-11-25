@@ -13,6 +13,7 @@ from soccer_coach.data.estimation import (
     poisson_log_likelihood,
 )
 from soccer_coach.data.transition_model import (
+    DEFAULT_PARAMS,
     FEATURE_NAMES,
     DataTransitionModel,
     fatigue_support,
@@ -34,9 +35,9 @@ from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.solver.value_iteration import evaluate_policy, solve
 
 
-@pytest.fixture(scope="module")
-def model():
-    return DataTransitionModel.load()
+@pytest.fixture(scope="module", params=["params.json", "params_hybrid.json"])
+def model(request):
+    return DataTransitionModel.load(DEFAULT_PARAMS.with_name(request.param))
 
 
 def test_every_state_and_legal_action_is_a_probability_distribution(model):
@@ -148,6 +149,119 @@ def test_poisson_fractional_intercept_and_regularization():
     )
 
 
+def test_zero_prior_is_exactly_the_original_poisson_fit():
+    rng = np.random.default_rng(43)
+    x = np.column_stack([np.ones(800), rng.integers(0, 2, (800, 3))])
+    y = rng.poisson(np.exp(x @ [-1.5, 0.4, -0.3, 0.2]))
+    for alpha in (0, 1, 100):
+        assert np.array_equal(
+            fit_poisson(x, y, l2=alpha),
+            fit_poisson(x, y, l2=alpha, prior_mean=np.zeros(x.shape[1])),
+        )
+
+
+def test_prior_precision_limits_and_map_score_equations():
+    x = np.column_stack([np.ones(900), np.tile(np.eye(3)[:, :2], (300, 1))])
+    y = np.exp(x @ [-2.0, 0.4, -0.2])
+    centre = np.array([0, math.log(0.55), math.log(1.35)])
+    assert np.array_equal(fit_poisson(x, y, l2=0, prior_mean=centre), fit_poisson(x, y, l2=0))
+    for alpha in (0.1, 100, 1e8):
+        coef = fit_poisson(x, y, l2=alpha, prior_mean=centre)
+        score = x.T @ (np.exp(x @ coef) - y)
+        score[1:] += alpha * (coef[1:] - centre[1:])
+        assert np.max(np.abs(score)) < 1e-5
+        # Flat intercept prior keeps the observed mean, even with a strong prior.
+        assert np.exp(x @ coef).mean() == pytest.approx(y.mean(), rel=1e-7)
+    assert coef[1:] == pytest.approx(centre[1:], abs=1e-6)
+
+
+@pytest.mark.parametrize("centre", [[0], [0, np.nan], [[0, 0]], [0, np.inf]])
+def test_reject_invalid_prior_mean(centre):
+    with pytest.raises(ValueError, match="prior_mean"):
+        fit_poisson(np.ones((4, 2)), np.ones(4), prior_mean=centre)
+
+
+def test_zero_targets_and_unobserved_columns_retain_the_map_prior():
+    x = np.column_stack([np.ones(20), np.zeros(20)])
+    centre = np.array([0, math.log(1.35)])
+    coef = fit_poisson(x, np.zeros(20), l2=1, prior_mean=centre)
+    assert coef[1] == centre[1]
+    assert math.exp(coef[0]) == pytest.approx(1e-12)
+    coef = fit_poisson(x, np.full(20, 0.2), l2=1, prior_mean=centre)
+    assert coef[1] == pytest.approx(centre[1])
+    assert np.exp(x @ coef) == pytest.approx(np.full(20, 0.2))
+
+
+def test_toy_prior_is_only_direct_reference_coded_action_effects():
+    from soccer_coach.data.priors import toy_prior_means
+
+    means = toy_prior_means()
+    toy = ToyTransitionModel()
+    state = initial_state()
+    reference = np.array(toy.goal_rates(state, Action(Stance.BALANCED, SubType.NONE)))
+    assert means.shape == (2, len(FEATURE_NAMES))
+    for j, name in enumerate(FEATURE_NAMES):
+        if not name.startswith(("stance:", "sub:")):
+            assert (means[:, j] == 0).all()
+    for action in legal_actions(state):
+        expected = np.array(toy.goal_rates(state, action)) / reference
+        assert np.exp(means @ features(state, action)) == pytest.approx(expected)
+
+
+def test_hybrid_unobserved_actions_use_prior_and_bootstrap_keeps_it(synthetic_table):
+    from soccer_coach.data.fit import bootstrap_coefficients, fit_model
+    from soccer_coach.data.priors import toy_prior_means
+
+    table = synthetic_table.iloc[:720].assign(stance_proxy="BALANCED", sub_type="NONE")
+    fitted = fit_model(table, prior="toy", l2=10)
+    action_indices = [
+        j for j, name in enumerate(FEATURE_NAMES) if name.startswith(("stance:", "sub:"))
+    ]
+    means = toy_prior_means()
+    for side, coef in enumerate((fitted.coef_for, fitted.coef_against)):
+        assert np.array_equal(coef[action_indices], means[side, action_indices])
+    # Inspect refits via a stand-in that records their means, not row-level draws.
+    from unittest.mock import patch
+
+    from soccer_coach.data import fit
+
+    with patch.object(fit, "_fit_coefficients", wraps=fit._fit_coefficients) as refit:
+        bootstrap_coefficients(table, fitted, bootstrap=2)
+    assert refit.call_count == 2
+    for call in refit.call_args_list:
+        assert np.array_equal(call.kwargs["prior_means"], means)
+    mle = fit_model(table, prior="toy", l2=0)
+    assert (mle.coef_for[action_indices] == 0).all()
+
+
+def test_hybrid_cli_defaults_preserve_original_artifacts(
+    synthetic_table, tmp_path, monkeypatch, capsys
+):
+    from soccer_coach.data import fit
+
+    source = tmp_path / "intervals.csv"
+    synthetic_table.iloc[:720].to_csv(source, index=False)
+    original = tmp_path / "params.json"
+    original.write_text("original parameters")
+    original_report = tmp_path / "REPORT.md"
+    original_report.write_text("original report")
+    monkeypatch.setattr(fit, "DEFAULT_PARAMS", original)
+    monkeypatch.setattr(fit, "policy_values", lambda model: {"optimal": 1.5})
+    fit.main(["--input", str(source), "--prior", "toy", "--bootstrap", "2"])
+    restored = DataTransitionModel.load(tmp_path / "params_hybrid.json")
+    report = (tmp_path / "REPORT_HYBRID.md").read_text()
+    assert original.read_text() == "original parameters"
+    assert original_report.read_text() == "original report"
+    assert restored.metadata["prior"] == "toy"
+    assert restored.metadata["selected"]["alpha_prior"] in restored.metadata["alpha_prior_grid"]
+    assert "Selected alpha_prior=" in report
+    assert "Toy for | Toy against | Data for | Data against | Hybrid for | Hybrid against" in report
+    assert "optimal | 1.500000" in report
+    for name in ("constant", "toy", "data", "state_only", "hybrid"):
+        assert f"| {name} |" in report
+    assert "Saved parameters" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("target", [[-1, 0], [np.nan, 1], [np.inf, 0]])
 def test_bad_poisson_targets(target):
     with pytest.raises(ValueError, match="nonnegative"):
@@ -226,7 +340,8 @@ def test_toy_goal_rate_multipliers_recovered_from_synthetic_xg(synthetic_table):
     )
 
 
-def test_match_split_and_selection_never_look_at_test(synthetic_table):
+@pytest.mark.parametrize("prior", ["zero", "toy"])
+def test_match_split_and_selection_never_look_at_test(synthetic_table, prior):
     from soccer_coach.data.fit import split_matches, train_pipeline
     from soccer_coach.data.statsbomb import fatigue_training_matches
 
@@ -238,14 +353,19 @@ def test_match_split_and_selection_never_look_at_test(synthetic_table):
     assert not set(split["train"]) & (set(split["held_out"]) | set(split["test"]))
     assert not set(split["held_out"]) & set(split["test"])
     table["fatigue_minutes"] = table.t * 5.0
-    fitted, report = train_pipeline(table, l2_grid=(1.0, 10.0), k_grid=(0.1, 1.0), bootstrap=2)
+    options = dict(
+        l2_grid=(1.0, 10.0),
+        k_grid=(0.1, 1.0),
+        bootstrap=2,
+        prior=prior,
+        alpha_prior_grid=(0.1, 10.0),
+    )
+    fitted, report = train_pipeline(table, **options)
     changed = table.copy()
     test = changed.match_id.isin(split["test"])
     changed.loc[test, ["xg_for", "xg_against", "goals_for", "goals_against"]] = 100
     changed.loc[test, "fatigue_minutes"] = 1000
-    again, changed_report = train_pipeline(
-        changed, l2_grid=(1.0, 10.0), k_grid=(0.1, 1.0), bootstrap=2
-    )
+    again, changed_report = train_pipeline(changed, **options)
     assert np.array_equal(fitted.coef_for, again.coef_for)
     assert np.array_equal(fitted.coef_against, again.coef_against)
     assert np.array_equal(fitted.fatigue_probabilities, again.fatigue_probabilities)
@@ -254,6 +374,13 @@ def test_match_split_and_selection_never_look_at_test(synthetic_table):
     assert report["ablation"] == changed_report["ablation"]
     assert report["held_out_goal_ll_by_model"] == changed_report["held_out_goal_ll_by_model"]
     assert report["test_goal_ll"] != changed_report["test_goal_ll"]
+    if prior == "toy":
+        assert report["data_reference"] == changed_report["data_reference"]
+        assert (
+            report["selected"]["alpha_prior"]
+            == max(report["goal_trials"], key=lambda trial: trial["held_out_goal_ll"])["l2"]
+        )
+        assert set(report["test_goal_ll"]) == {"constant", "toy", "data", "state_only", "hybrid"}
 
 
 def test_frequency_pairing_projection_and_clipped_reds(synthetic_table):
