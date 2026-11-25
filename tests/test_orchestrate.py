@@ -268,3 +268,8 @@ def test_agy_allow_list_has_read_commands_but_never_push():
     assert {"cat", "grep", "find", "echo", "git"} <= set(names)
     assert "rm" not in names and "gh" not in names
     assert "command(git push)" in orch.AGY_DENY
+
+
+def test_planner_prompt_keeps_outputs_inside_areas():
+    text = orch.planner_prompt(["claude", "antigravity"], "state", "", 3)
+    assert "모두 그 에이전트 영역 안" in text
