@@ -77,7 +77,10 @@ def fit_poisson(
         step = 1.0
         while step >= 2**-30:
             candidate = beta - step * direction
-            if objective(candidate) <= old - 1e-4 * step * float(gradient @ direction):
+            # Cluster refits can reach machine precision before the score test.
+            # Allow objective roundoff so backtracking does not stall there.
+            roundoff = 8 * np.finfo(float).eps * max(1.0, abs(old))
+            if objective(candidate) <= old - 1e-4 * step * float(gradient @ direction) + roundoff:
                 break
             step *= 0.5
         else:

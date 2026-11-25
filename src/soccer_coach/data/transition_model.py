@@ -12,6 +12,8 @@ Reference coding: BALANCED stance, NONE sub, score_diff=0, man_adv=0, LOW fatigu
 first half. Fatigue in the goal regression is AFTER a one-level substitution
 reset, matching ToyTransitionModel. Sub coefficients apply only in that interval.
 All non-reference coefficients are log rate ratios; exp(beta) is a multiplier.
+The state-only ablation disables action indicators and uses pre-action fatigue,
+preserving the serialized feature order and transition mechanics.
 See fitted/REPORT.md for training provenance, coefficients and limitations.
 """
 
@@ -55,8 +57,11 @@ FEATURE_NAMES = (
 )
 
 
-def features(state: State, action: Action) -> np.ndarray:
+def features(state: State, action: Action, *, include_actions: bool = True) -> np.ndarray:
     """Reference-coded x(s,a), controlling for score and time (ML p.66-74)."""
+    if not include_actions:
+        # State-only ablation also removes the indirect sub effect on workload.
+        action = Action(Stance.BALANCED, SubType.NONE)
     fatigue = max(0, int(state.fatigue) - (action.sub is not SubType.NONE))
     return np.array(
         [
@@ -136,7 +141,9 @@ class DataTransitionModel:
 
     def goal_rates(self, state: State, action: Action) -> tuple[float, float]:
         """Return expected goals for/against in one five-minute decision step."""
-        x = features(state, action)
+        x = features(
+            state, action, include_actions=self.metadata.get("feature_set") != "state_only"
+        )
         return tuple(
             math.exp(max(-30.0, min(30.0, float(x @ coef))))
             for coef in (self.coef_for, self.coef_against)

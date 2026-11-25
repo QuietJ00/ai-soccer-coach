@@ -158,8 +158,102 @@ def validate_intervals(table: pd.DataFrame) -> None:
             raise ValueError("substitution label with no substitutions left")
 
 
-def design_matrix(table: pd.DataFrame) -> np.ndarray:
-    return np.stack([features(*state_action(row)) for row in table.itertuples()])
+def design_matrix(table: pd.DataFrame, *, feature_set: str = "full") -> np.ndarray:
+    if feature_set not in ("full", "state_only"):
+        raise ValueError("feature_set must be full or state_only")
+    return np.stack(
+        [
+            features(*state_action(row), include_actions=feature_set == "full")
+            for row in table.itertuples()
+        ]
+    )
+
+
+def _fit_coefficients(
+    x: np.ndarray, targets: np.ndarray, goals: np.ndarray, *, target: str, l2: float
+) -> tuple[list[np.ndarray], list[float]]:
+    """Poisson MLE/MAP (lectures 6/7), with training-only xG calibration.
+
+    Omitted/unused columns remain zero in the existing serialized feature order.
+    """
+    active = np.any(x != 0, axis=0)
+    reduced = x if active.all() else x[:, active]
+    coefficients, scales = [], []
+    for side in range(2):
+        y = targets[:, side]
+        coef = np.zeros(x.shape[1])
+        coef[active] = fit_poisson(reduced, y, l2=l2)
+        scale = 1.0
+        if target == "xg":
+            if y.sum() <= 0:
+                raise ValueError("xG calibration requires positive training xG totals")
+            scale = max(1e-12, float(goals[:, side].sum() / y.sum()))
+            coef[0] += math.log(scale)
+        coefficients.append(coef)
+        scales.append(scale)
+    return coefficients, scales
+
+
+def bootstrap_coefficients(
+    training: pd.DataFrame,
+    model: DataTransitionModel,
+    *,
+    bootstrap: int = 200,
+    seed: int = FATIGUE_SPLIT_SEED,
+) -> dict[str, Any]:
+    """Match-cluster percentile CIs for exp(beta), conditional on selected settings.
+
+    Sample N whole train matches N times with replacement in each replicate;
+    retain both team perspectives and all intervals, including multiplicity.
+    Only numpy is used for resampling, refitting and percentile calculations.
+    Preprocessing cutoffs, target and L2 stay fixed (ML 6 p.33); xG calibration
+    is re-estimated within each replicate. These are observational, regularized
+    associations, not causal effects or post-selection coverage guarantees.
+    """
+    if not isinstance(bootstrap, (int, np.integer)) or bootstrap < 1:
+        raise ValueError("bootstrap must be a positive integer")
+    validate_intervals(training)
+    training = training.sort_values(["match_id", "team", "t"])
+    feature_set = model.metadata.get("feature_set", "full")
+    x = design_matrix(training, feature_set=feature_set)
+    target, l2 = model.metadata["target"], model.metadata["l2"]
+    targets = training[[f"{target}_for", f"{target}_against"]].to_numpy(dtype=float)
+    goals = _goals(training)
+    ids = training.match_id.to_numpy()
+    clusters = [np.flatnonzero(ids == match) for match in np.unique(ids)]
+    rng = np.random.default_rng(seed)
+    draws = np.empty((bootstrap, 2, len(FEATURE_NAMES)))
+    for b in range(bootstrap):
+        sampled = rng.integers(len(clusters), size=len(clusters))
+        indices = np.concatenate([clusters[index] for index in sampled])
+        coefficients, _ = _fit_coefficients(
+            x[indices], targets[indices], goals[indices], target=target, l2=l2
+        )
+        draws[b] = np.exp(coefficients)
+    lower, upper = np.percentile(draws, [2.5, 97.5], axis=0)
+    names = [name for name, column in zip(FEATURE_NAMES, x.T, strict=True) if column.any()]
+    return {
+        "replicates": bootstrap,
+        "seed": seed,
+        "unit": "match",
+        "method": "percentile",
+        "confidence_level": 0.95,
+        "conditional_on_selected_settings": True,
+        "coefficient_ci": {
+            name: {
+                side: [float(lower[j, i]), float(upper[j, i])]
+                for j, side in enumerate(("for", "against"))
+            }
+            for i, name in enumerate(FEATURE_NAMES)
+            if name in names
+        },
+        "unobserved_features": [
+            name
+            for name in FEATURE_NAMES
+            if name not in names
+            and (feature_set == "full" or not name.startswith(("stance:", "sub:")))
+        ],
+    }
 
 
 def fatigue_observations(table: pd.DataFrame) -> tuple[list[tuple[int, int, int, int]], int]:
@@ -223,31 +317,32 @@ def frequency_log_likelihood(model: DataTransitionModel, table: pd.DataFrame) ->
 
 
 def fit_model(
-    table: pd.DataFrame, *, target: str = "xg", l2: float = 1.0, k: float = 1.0
+    table: pd.DataFrame,
+    *,
+    target: str = "xg",
+    l2: float = 1.0,
+    k: float = 1.0,
+    feature_set: str = "full",
 ) -> DataTransitionModel:
     """Fit on one training set; xG calibration uses ONLY its goal/xG totals."""
     validate_intervals(table)
     if target not in ("xg", "goals"):
         raise ValueError("target must be xg or goals")
-    x = design_matrix(table)
-    coefficients, scales = [], []
-    for side in ("for", "against"):
-        y = table[f"{target}_{side}"].to_numpy(dtype=float)
-        coef = fit_poisson(x, y, l2=l2)
-        scale = 1.0
-        if target == "xg":
-            if y.sum() <= 0:
-                raise ValueError("xG calibration requires positive training xG totals")
-            scale = max(1e-12, float(table[f"goals_{side}"].sum() / y.sum()))
-            coef[0] += math.log(scale)
-        coefficients.append(coef)
-        scales.append(scale)
+    x = design_matrix(table, feature_set=feature_set)
+    coefficients, scales = _fit_coefficients(
+        x,
+        table[[f"{target}_for", f"{target}_against"]].to_numpy(dtype=float),
+        _goals(table),
+        target=target,
+        l2=l2,
+    )
     fatigue, reds, counts = fit_frequencies(table, k)
     return DataTransitionModel(
         *coefficients,
         fatigue,
         reds,
         metadata={
+            "feature_set": feature_set,
             "target": target,
             "l2": l2,
             "smoothing_k": k,
@@ -258,7 +353,7 @@ def fit_model(
 
 
 def predict_rates(model: DataTransitionModel, table: pd.DataFrame) -> np.ndarray:
-    x = design_matrix(table)
+    x = design_matrix(table, feature_set=model.metadata.get("feature_set", "full"))
     return np.exp(np.clip(x @ np.stack((model.coef_for, model.coef_against), axis=1), -30, 30))
 
 
@@ -280,6 +375,8 @@ def train_pipeline(
     *,
     l2_grid: Sequence[float] = (0.1, 1.0, 10.0, 100.0),
     k_grid: Sequence[float] = (0.1, 1.0, 10.0),
+    bootstrap: int = 200,
+    feature_set: str = "full",
 ) -> tuple[DataTransitionModel, dict[str, Any]]:
     """Select by held-out scores, then evaluate once on actual test goal counts."""
     input_table = table
@@ -311,7 +408,13 @@ def train_pipeline(
         held_out = labeled[labeled.match_id.isin(split["held_out"])]
         for target in ("xg", "goals"):
             for l2 in l2_grid:
-                model = fit_model(training, target=target, l2=float(l2), k=float(k_grid[0]))
+                model = fit_model(
+                    training,
+                    target=target,
+                    l2=float(l2),
+                    k=float(k_grid[0]),
+                    feature_set=feature_set,
+                )
                 score = poisson_log_likelihood(_goals(held_out), predict_rates(model, held_out))
                 trials.append(
                     {
@@ -353,6 +456,17 @@ def train_pipeline(
         "toy": poisson_log_likelihood(_goals(test), toy_rates),
         "data": poisson_log_likelihood(_goals(test), predict_rates(model, test)),
     }
+    held_out = sets["held_out"]
+    held_out_scores = {
+        "constant": poisson_log_likelihood(
+            _goals(held_out), np.broadcast_to(constant, (len(held_out), 2))
+        ),
+        "toy": poisson_log_likelihood(
+            _goals(held_out),
+            np.array([toy.goal_rates(*state_action(row)) for row in held_out.itertuples()]),
+        ),
+        "data": best_score,
+    }
     digest = hashlib.sha256(
         input_table.sort_values(["match_id", "team", "t"]).to_csv(index=False).encode()
     ).hexdigest()
@@ -372,18 +486,47 @@ def train_pipeline(
         "goal_trials": trials,
         "frequency_trials": frequency_trials,
         "test_goal_ll": test_scores,
+        "held_out_goal_ll_by_model": held_out_scores,
+        "bootstrap": bootstrap_coefficients(training, model, bootstrap=bootstrap),
         "constant_rates": constant.tolist(),
         "coefficient_multipliers": {
             name: {"for": math.exp(float(a)), "against": math.exp(float(b))}
             for name, a, b in zip(FEATURE_NAMES, model.coef_for, model.coef_against, strict=True)
+            if feature_set == "full" or not name.startswith(("stance:", "sub:"))
         },
         "test_prediction_bound_hits": int(
             np.sum(
-                np.abs(design_matrix(test) @ np.stack((model.coef_for, model.coef_against), axis=1))
+                np.abs(
+                    design_matrix(test, feature_set=feature_set)
+                    @ np.stack((model.coef_for, model.coef_against), axis=1)
+                )
                 >= 30
             )
         ),
     }
+    if feature_set == "full":
+        ablated, ablation_report = train_pipeline(
+            input_table,
+            l2_grid=l2_grid,
+            k_grid=k_grid,
+            bootstrap=bootstrap,
+            feature_set="state_only",
+        )
+        report["ablation"] = {
+            key: ablation_report[key]
+            for key in (
+                "selected",
+                "goal_trials",
+                "frequency_trials",
+                "bootstrap",
+                "coefficient_multipliers",
+            )
+        }
+        report["ablation"].update(
+            coef_for=ablated.coef_for.tolist(), coef_against=ablated.coef_against.tolist()
+        )
+        report["test_goal_ll"]["state_only"] = ablation_report["test_goal_ll"]["data"]
+        report["held_out_goal_ll_by_model"]["state_only"] = ablation_report["held_out_goal_ll"]
     model.metadata.update(report)
     return model, report
 
@@ -439,11 +582,25 @@ def render_report(report: dict[str, Any]) -> str:
         lines.append(f"| {target} | {score:.6f} |")
     lines += [
         "",
-        "| Test model | Mean goal log-likelihood |",
-        "|---|---:|",
+        "## Ablation comparison",
+        "",
+        "Mean goal log-likelihood (higher is better); both regressions independently select "
+        "target, L2 and fatigue cutoffs on the same held-out matches. Constants use train means.",
+        "",
+        "| Model | Held-out | Test |",
+        "|---|---:|---:|",
     ]
     for name, value in report["test_goal_ll"].items():
-        lines.append(f"| {name} | {value:.6f} |")
+        lines.append(f"| {name} | {report['held_out_goal_ll_by_model'][name]:.6f} | {value:.6f} |")
+    if "ablation" in report:
+        ablated = report["ablation"]["selected"]
+        lines += [
+            "",
+            f"State-only: target={ablated['target']}, L2={ablated['l2']}, "
+            f"k={ablated['smoothing_k']}, fatigue cutoffs={ablated['fatigue_thresholds_minutes']}. "
+            "Retains score, time, manpower and pre-action fatigue; removes stance/sub indicators "
+            "and the substitution reset from goal features. Transition mechanics are unchanged.",
+        ]
     difference = report["test_goal_ll"]["data"] - report["test_goal_ll"]["constant"]
     lines += [
         "",
@@ -453,9 +610,16 @@ def render_report(report: dict[str, Any]) -> str:
         "Reference: BALANCED, NONE, score=0, man=0, post-sub LOW, first half.",
         "Intercept is a five-minute rate; other rows are exp(beta) multipliers.",
         "",
-        "| Feature | For | Against | Conditional association |",
-        "|---|---:|---:|---|",
+        f"Match bootstrap: B={report['bootstrap']['replicates']}, "
+        f"seed={report['bootstrap']['seed']}; 95% percentile CIs for exp(beta). "
+        "Both perspectives and adjacent intervals are resampled together, with replacement. "
+        "Each refit fixes selected settings and recomputes train xG calibration. "
+        "Small B gives unstable percentile endpoints; B=1 is only a pipeline smoke check.",
+        "",
+        "| Feature | For | 95% CI (for) | Against | 95% CI (against) | Conditional association |",
+        "|---|---:|---|---:|---|---|",
     ]
+    intervals = report["bootstrap"]["coefficient_ci"]
     for name, value in report["coefficient_multipliers"].items():
         interpretation = (
             "baseline rate"
@@ -463,7 +627,39 @@ def render_report(report: dict[str, Any]) -> str:
             else f"attack {'higher' if value['for'] > 1 else 'lower'}; "
             f"conceding {'higher' if value['against'] > 1 else 'lower'}"
         )
-        lines.append(f"| {name} | {value['for']:.4f} | {value['against']:.4f} | {interpretation} |")
+        ci = intervals.get(name)
+        bounds = {
+            side: f"[{ci[side][0]:.4f}, {ci[side][1]:.4f}]" if ci else "unobserved"
+            for side in ("for", "against")
+        }
+        lines.append(
+            f"| {name} | {value['for']:.4f} | {bounds['for']} | {value['against']:.4f} | "
+            f"{bounds['against']} | {interpretation} |"
+        )
+    lines += ["", "Coefficients whose 95% CI includes 1 (no resolved rate association):", ""]
+    for side in ("for", "against"):
+        names = [
+            name
+            for name, ci in intervals.items()
+            if name != "intercept" and ci[side][0] <= 1 <= ci[side][1]
+        ]
+        lines.append(f"- {side}: {', '.join(names) or 'none'}.")
+    if report["bootstrap"]["unobserved_features"]:
+        lines += [
+            "",
+            "Unobserved features (CI not estimable): "
+            + ", ".join(report["bootstrap"]["unobserved_features"])
+            + ".",
+        ]
+    lines += [
+        "",
+        "Coefficients that cannot be presented as causal effects: "
+        + ", ".join(name for name in FEATURE_NAMES if name != "intercept")
+        + ". "
+        "This includes coefficients whose CI excludes 1: bootstrap uncertainty does not remove "
+        "observational confounding, proxy error, L2 bias or model misspecification. "
+        "Intercept is a descriptive baseline rate, not an intervention effect.",
+    ]
     lines += [
         "",
         "Football sanity checks: a man advantage should generally increase scoring and reduce "
@@ -505,6 +701,11 @@ def render_report(report: dict[str, Any]) -> str:
         "target, L2 and fatigue cutoffs; conditional fatigue+red likelihood selects k. "
         "The test split is evaluated once, after selection. Full grids and split IDs "
         "are stored in params.json metadata.",
+        "Bootstrap intervals condition on the selected target, L2 and preprocessing cutoffs; "
+        "they do not include hyperparameter-selection uncertainty or guarantee nominal "
+        "coverage after regularization. Match resampling accounts for within-match dependence, "
+        "but not repeated teams across matches. The ablation uses the same resampling seed "
+        "and procedure; its CIs and selected settings are also stored in metadata.",
         "",
         "Stance and substitutions are observational and confounded by team strength, "
         "score and time; score/time controls do not establish causal tactical effects. "
@@ -536,8 +737,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--input", type=Path, default=Path("data/processed/intervals.csv"))
     parser.add_argument("--output", type=Path, default=DEFAULT_PARAMS)
     parser.add_argument("--report", type=Path, help="Markdown output, defaults beside parameters")
+    parser.add_argument(
+        "--bootstrap",
+        type=int,
+        default=200,
+        metavar="B",
+        help="positive number of match bootstrap refits (default: 200)",
+    )
     args = parser.parse_args(argv)
-    model, report = train_pipeline(pd.read_csv(args.input))
+    if args.bootstrap < 1:
+        parser.error("--bootstrap must be positive")
+    model, report = train_pipeline(pd.read_csv(args.input), bootstrap=args.bootstrap)
     print("Selected settings; evaluating optimal policy and three baselines...", flush=True)
     report["policy_values"] = policy_values(model)
     model.metadata.update(report)
