@@ -224,3 +224,32 @@ def test_agy_cannot_review():
 
 def test_antigravity_runs_on_agy_by_default():
     assert orch.DEFAULT_RUNNER["antigravity"] == "agy"
+
+
+def test_branch_issue_only_matches_own_task_branches():
+    assert orch.branch_issue("codex", "codex/6-estimate-goal-rates-poisson") == 6
+    assert orch.branch_issue("codex", "claude/6-x") is None
+    assert orch.branch_issue("codex", "agent/codex") is None
+    assert orch.branch_issue("codex", "codex/orchestrator") is None
+
+
+def test_commit_message_uses_summary():
+    assert orch.commit_message("codex", 6, "") == "[codex] #6 implement issue"
+    short = orch.commit_message("codex", 6, "add Poisson model")
+    assert short == "[codex] #6 add Poisson model"
+    long = orch.commit_message("codex", 6, "x " * 60)
+    subject, _, body = long.partition("\n\n")
+    assert len(subject) <= len("[codex] #6 ") + 72 and subject.endswith("...")
+    assert body.startswith("x x")
+
+
+def test_author_prompt_tells_agent_not_to_commit():
+    issue = {"number": 6, "title": "t", "body": "b"}
+    text = orch.author_prompt("codex", issue, "codex/6-t", "")
+    assert "커밋하지 마라" in text
+
+
+def test_first_paragraph_skips_markers():
+    text = "\nPoisson 모델을 구현했다.\n테스트 통과.\n\nBLOCKED: git 권한"
+    assert orch.first_paragraph(text) == "Poisson 모델을 구현했다. 테스트 통과."
+    assert orch.first_paragraph("BLOCKED: x") == ""
