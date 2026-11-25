@@ -273,3 +273,55 @@ def test_agy_allow_list_has_read_commands_but_never_push():
 def test_planner_prompt_keeps_outputs_inside_areas():
     text = orch.planner_prompt(["claude", "antigravity"], "state", "", 3)
     assert "모두 그 에이전트 영역 안" in text
+
+
+def test_runner_failure_detects_limits_but_not_real_answers():
+    limit = "You've hit your 5-hour limit · resets 2am (Asia/Seoul)"
+    warn = "Warning: this sign-in can end at any time from now until 2026-11-27."
+    assert orch.runner_failure(limit, limit + "\n[stderr]\n" + warn, 1) == limit
+    # the routine sign-in warning alone is not a failure
+    assert orch.runner_failure("VERDICT: APPROVE", "VERDICT: APPROVE\n" + warn, 0) is None
+    # a long real review that merely mentions a rate limit is not a failure
+    review = "src/x.py:10 — rate limit handling missing — add retry\n" * 20 + "VERDICT: CHANGES"
+    assert orch.runner_failure(review, review, 0) is None
+    assert orch.runner_failure("", "boom", 2) == "exit code 2, 출력 없음"
+    denied = "jetski: no output produced — ... auto-denied"
+    assert orch.runner_failure("", denied, 1) is None
+
+
+def test_failed_review_is_not_a_verdict():
+    # the old bug: an error message parsed as no verdict, then defaulted to CHANGES
+    assert orch.parse_verdict("You've hit your 5-hour limit · resets 2am") is None
+
+
+def test_run_agent_reliably_waits_then_retries(tmp_path, monkeypatch):
+    ctx = orch.Ctx(
+        main_repo=tmp_path,
+        worktrees=tmp_path,
+        prompt_dir=tmp_path,
+        log_dir=tmp_path,
+        dry_run=False,
+        timeout=1,
+        max_budget_usd=None,
+    )
+    job = orch.Job(ctx, "codex", "codex", "claude", max_issues=1, max_fix=1, max_review=1, only=[])
+    replies = iter([("You've hit your limit", "hit your limit"), ("VERDICT: APPROVE", None)])
+    tags = []
+
+    def fake_run(runner, prompt, tag, *, read_only):
+        tags.append(tag)
+        reply, failure = next(replies)
+        job.last_failure = failure
+        return reply
+
+    waits = []
+    monkeypatch.setattr(job, "run_agent", fake_run)
+    monkeypatch.setattr(orch, "notify", lambda msg: None)
+    monkeypatch.setattr(orch, "wait_for_runner", lambda *a, **k: waits.append(a[0]) or True)
+    assert job.run_agent_reliably("claude", "p", "43-review1", read_only=True) == "VERDICT: APPROVE"
+    assert tags == ["43-review1", "43-review1-retry1"] and waits == ["claude"]
+
+    monkeypatch.setattr(orch, "wait_for_runner", lambda *a, **k: False)
+    replies = iter([("limit", "hit your limit")])
+    with pytest.raises(orch.RunnerUnavailable):
+        job.run_agent_reliably("claude", "p", "43-review1", read_only=True)
