@@ -306,7 +306,13 @@ def parse_assignments(values: Sequence[str], defaults: dict[str, str]) -> dict[s
 
 
 def author_prompt(
-    agent: str, issue: dict, branch: str, guide: str, feedback: str | None = None
+    agent: str,
+    issue: dict,
+    branch: str,
+    guide: str,
+    feedback: str | None = None,
+    *,
+    runner: str = "",
 ) -> str:
     allowed = ", ".join(ALLOWED[agent])
     parts = [
@@ -330,6 +336,18 @@ def author_prompt(
         "- 사람의 결정 없이는 진행할 수 없으면 마지막 줄에 `BLOCKED: <이유>`만 쓰고 멈춰라.",
         "- 다 끝나면 마지막 줄에 `SUMMARY: <무엇을 했는지 한두 문장>`을 써라.",
     ]
+    if runner == "agy":
+        parts += [
+            "",
+            "## 셸 명령 제한 (중요)",
+            "이 실행에서는 아래 명령만 쓸 수 있다. 목록에 없는 명령을 한 번이라도 쓰면 실행 전체가",
+            "즉시 중단되고 작업이 모두 무효가 된다.",
+            "`" + "`, `".join(agy_command_names()) + "`",
+            "- 명령은 한 번에 하나씩 실행하라. `&&`, `;`, `|`로 묶지 마라.",
+            "- 파일 읽기와 수정은 가능하면 셸 대신 파일 도구로 하라.",
+            "- 다른 도구가 필요하면 `.venv/bin/python -c ...`나",
+            "  `.venv/bin/python 스크립트.py`로 하라.",
+        ]
     if guide:
         parts += [
             "",
@@ -580,15 +598,47 @@ CLAUDE_DENY = (
     "Bash(gh:*)",
 )
 # agy matches command rules by program (and sub-command) name.
+# Headless agy aborts the whole run (no output) on any command outside this list, so it
+# covers the everyday read/inspect commands too. File edits go through agy's edit tool.
 AGY_ALLOW = (
     "command(git)",
     "command(.venv/bin/ruff)",
     "command(.venv/bin/pytest)",
     "command(.venv/bin/python)",
+    "command(.venv/bin/pip)",
+    "command(.venv/bin/jupyter)",
     "command(python3)",
     "command(ls)",
+    "command(cat)",
+    "command(head)",
+    "command(tail)",
+    "command(grep)",
+    "command(rg)",
+    "command(find)",
+    "command(wc)",
+    "command(sort)",
+    "command(uniq)",
+    "command(diff)",
+    "command(echo)",
+    "command(printf)",
+    "command(pwd)",
+    "command(cd)",
+    "command(which)",
+    "command(file)",
+    "command(stat)",
+    "command(du)",
     "command(mkdir)",
+    "command(touch)",
+    "command(cp)",
+    "command(mv)",
 )
+AGY_DENIED_MARK = "auto-denied"
+
+
+def agy_command_names() -> list[str]:
+    return [rule[len("command(") : -1] for rule in AGY_ALLOW]
+
+
 AGY_DENY = (
     "command(git push)",
     "command(git switch)",
@@ -624,6 +674,7 @@ class Job:
         self.wt = ctx.worktrees / agent
         self.git_dir = ctx.main_repo / ".git"
         self.last_summary = ""
+        self.last_output = ""
 
     # ---------------------------------------------------------------- logging
 
@@ -700,6 +751,7 @@ class Job:
             reply = partial
             output = f"TIMEOUT after {self.ctx.timeout}s\n{partial}"
         self.write_log(f"{tag}.out.txt", output)
+        self.last_output = output
         self.log(f"{tag}: 끝 ({(time.monotonic() - started) / 60:.1f}분)")
         if runner == "codex" and last.exists():
             return last.read_text(encoding="utf-8")
@@ -748,7 +800,7 @@ class Job:
             self.write_log(f"{n}-gate0.md", report)
             feedback = "완료 검사가 실패했다:\n\n" + report
         for attempt in range(1, self.max_fix + 2):
-            prompt = author_prompt(self.agent, issue, branch, guide, feedback)
+            prompt = author_prompt(self.agent, issue, branch, guide, feedback, runner=self.runner)
             reply = self.run_agent(self.runner, prompt, f"{n}-build{attempt}", read_only=False)
             blocked = parse_marker(reply, "BLOCKED")
             if blocked:
@@ -761,6 +813,12 @@ class Job:
             if ok:
                 self.log(f"#{n} 완료 검사 통과 (시도 {attempt})")
                 return True
+            if self.runner == "agy" and AGY_DENIED_MARK in self.last_output:
+                report = (
+                    "### 실행이 중단됨\n허용되지 않은 셸 명령을 써서 agy 실행 전체가 중단됐다. "
+                    "'셸 명령 제한'의 목록에 있는 명령만, 하나씩 써라.\n\n" + report
+                )
+                self.log(f"#{n} agy가 허용되지 않은 명령을 써서 중단됨")
             self.write_log(f"{n}-gate{attempt}.md", report)
             self.log(f"#{n} 완료 검사 실패 (시도 {attempt}/{self.max_fix + 1})")
             feedback = "완료 검사가 실패했다:\n\n" + report
