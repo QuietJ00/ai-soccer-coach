@@ -3,7 +3,10 @@
 One row per (match_id, team, t), 18 rows per team, with columns:
     match_id, team, t, score_diff, subs_left, man_adv,
     xg_for, xg_against, goals_for, goals_against,
-    sub_type, stance_proxy, fatigue, fatigue_minutes
+    sub_type, stance_proxy, fatigue, fatigue_minutes, sub_position_missing,
+    final_third_passes_for, final_third_passes_against, field_tilt,
+    formation, starting_formation, attacking_players, starting_attacking_players,
+    formation_missing, formation_count_source
 
 The state counts and fatigue describe the instant BEFORE the interval.
 Goals/xG describe its events. Periods 3+ (extra time/shootouts) are excluded;
@@ -20,8 +23,15 @@ conversion defaults to 40/70 minutes; explicit cutoffs bypass calibration.
 Goalkeepers are excluded. Any later predictive tuning belongs on held-out data.
 Missing Starting XI is an error rather than silently inventing fatigue.
 
-sub_type=LIKE_FOR_LIKE for any substitution and stance_proxy=BALANCED are
-explicit placeholders until issue #5's position/stance classification. Multiple
+Substitution labels compare outgoing/incoming position lines. Stance compares
+the formation known at the interval start with the team's own kickoff shape:
+more attacking players -> ATTACKING, fewer -> DEFENSIVE, equal -> BALANCED.
+Starting XI/Tactical Shift supply formation codes and attacking-role counts;
+only periods 1/2 are used. Boundary-time shifts apply to the new interval.
+Field tilt and pass counts are diagnostic only, never stance labels. Formation
+changes respond to score/time, so #6 must still control for score_diff and t;
+these observations do not establish causal tactical effects. See data/proxies.py
+for parsing, role counts, missing-data flags, and digit fallback limitations. Multiple
 substitutions reduce subs_left by their actual player count; a later model's
 single-substitution action is an approximation. Raw events remain cached for #5.
 Exceptional counts beyond the competition limit (e.g. concussion replacements)
@@ -45,6 +55,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from soccer_coach.data.proxies import (
+    aggregate_substitutions,
+    completed_final_third_pass,
+    interval_formations,
+    stance_from_formation,
+    substitution_changes,
+)
 from soccer_coach.mdp.spaces import MAX_SUBS, N_STEPS, Fatigue, clip_score_diff
 
 FATIGUE_THRESHOLDS = (40.0, 70.0)
@@ -65,6 +82,16 @@ COLUMNS = [
     "stance_proxy",
     "fatigue",
     "fatigue_minutes",
+    "sub_position_missing",
+    "final_third_passes_for",
+    "final_third_passes_against",
+    "field_tilt",
+    "formation",
+    "starting_formation",
+    "attacking_players",
+    "starting_attacking_players",
+    "formation_missing",
+    "formation_count_source",
 ]
 
 
@@ -235,9 +262,16 @@ def events_to_intervals(
         raise ValueError("exactly two distinct team names are required")
     ordered = sorted((e for e in events if e.get("period") in (1, 2)), key=_clock)
     active = {team: _lineup(ordered, team) for team in teams}
+    starting_formations, formations = interval_formations(ordered, teams)
     goals = {team: [0] * N_STEPS for team in teams}
     xg = {team: [0.0] * N_STEPS for team in teams}
     substitutions = {team: [0] * N_STEPS for team in teams}
+    line_changes: dict[str, list[list[int]]] = {
+        team: [[] for _ in range(N_STEPS)] for team in teams
+    }
+    missing_positions = {team: [0] * N_STEPS for team in teams}
+    final_third_passes = {team: [0] * N_STEPS for team in teams}
+    changes = substitution_changes(ordered)
     goal_events: dict[int, str] = {}
     own_against = {
         (e["period"], _minute(e), _name(e.get("team")))
@@ -264,6 +298,11 @@ def events_to_intervals(
             goal_events[i] = scorer
         if kind == "Substitution":
             substitutions[team][t] += 1
+            change, missing = changes[i]
+            line_changes[team][t].append(change)
+            missing_positions[team][t] += int(missing)
+        if completed_final_third_pass(event):
+            final_third_passes[team][t] += 1
 
     score = dict.fromkeys(teams, 0)
     used = dict.fromkeys(teams, 0)
@@ -301,9 +340,16 @@ def events_to_intervals(
                     active[team].pop(player)
             cursor += 1
         for team, other in (teams, teams[::-1]):
+            current, starting = formations[team][t], starting_formations[team]
             minutes = [max(0.0, t * 5 - entry) for entry, gk in active[team].values() if not gk]
             if not minutes:
                 raise ValueError(f"no active outfield players for {team}")
+            passes_for, passes_against = final_third_passes[team][t], final_third_passes[other][t]
+            tilt = (
+                passes_for / (passes_for + passes_against)
+                if passes_for + passes_against
+                else np.nan
+            )
             rows.append(
                 {
                     "match_id": match_id,
@@ -316,10 +362,20 @@ def events_to_intervals(
                     "xg_against": xg[other][t],
                     "goals_for": goals[team][t],
                     "goals_against": goals[other][t],
-                    "sub_type": "LIKE_FOR_LIKE" if substitutions[team][t] else "NONE",
-                    "stance_proxy": "BALANCED",
+                    "sub_type": aggregate_substitutions(line_changes[team][t]).name,
+                    "stance_proxy": stance_from_formation(current, starting).name,
                     "fatigue": fatigue_level(sum(minutes) / len(minutes), fatigue_thresholds).name,
                     "fatigue_minutes": sum(minutes) / len(minutes),
+                    "sub_position_missing": missing_positions[team][t],
+                    "final_third_passes_for": passes_for,
+                    "final_third_passes_against": passes_against,
+                    "field_tilt": tilt,
+                    "formation": current.code if current else None,
+                    "starting_formation": starting.code if starting else None,
+                    "attacking_players": current.attackers if current else None,
+                    "starting_attacking_players": starting.attackers if starting else None,
+                    "formation_missing": int(current is None or starting is None),
+                    "formation_count_source": current.count_source if current else "missing",
                 }
             )
     table = pd.DataFrame(rows, columns=COLUMNS)
@@ -369,7 +425,8 @@ def build_intervals(
                 }
             )
     table = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=COLUMNS)
-    training = fatigue_training_matches(list(seen)) if fatigue_thresholds is None else []
+    training = fatigue_training_matches(list(seen))
+    fatigue_training = training if fatigue_thresholds is None else []
     if fatigue_thresholds is None:
         fatigue_thresholds = calibrate_fatigue_thresholds(table, training)
     table["fatigue"] = [
@@ -383,14 +440,28 @@ def build_intervals(
         "interval_count": len(table),
         "fatigue_thresholds_minutes": fatigue_thresholds,
         "fatigue_calibration": {
-            "method": "training_match_terciles" if training else "explicit_thresholds",
-            "training_match_ids": training,
+            "method": "training_match_terciles" if fatigue_training else "explicit_thresholds",
+            "training_match_ids": fatigue_training,
             "split_seed": FATIGUE_SPLIT_SEED,
             "train_fraction": TRAIN_FRACTION,
         },
         "stoppage_intervals": {"first_half": 8, "second_half": 17},
         "excluded_periods": [3, 4, 5],
-        "action_labels": "placeholders pending issue #5",
+        "action_labels": "position-line changes and formation changes from own kickoff baseline",
+        "substitution_proxy": {
+            "multiple_substitutions": "sign of summed signed line changes; zero -> LIKE_FOR_LIKE",
+            "missing_position_count": int(table.sub_position_missing.sum()),
+            "missing_position_fallback": "neutral line change, counted in sub_position_missing",
+        },
+        "stance_proxy": {
+            "method": "formation_attacking_roles_relative_to_own_kickoff",
+            "timing": "interval start, including boundary-time Tactical Shifts; periods 1/2 only",
+            "attacking_roles": "forwards, wingers, attacking midfielders",
+            "missing_formation_rows": int(table.formation_missing.sum()),
+            "missing_formation_fallback": "BALANCED, flagged in formation_missing",
+            "count_sources": table.formation_count_source.value_counts().to_dict(),
+            "field_tilt": "diagnostic only; never used to label stance",
+        },
     }
     return table, metadata
 
