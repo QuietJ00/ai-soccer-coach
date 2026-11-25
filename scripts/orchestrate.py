@@ -35,6 +35,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Sequence
@@ -465,6 +466,7 @@ class Ctx:
     auto_merge: bool = False
     merge_method: str = "squash"
     ci_timeout: int = 30 * 60
+    runner_max_wait: int = 6 * 3600
     models: dict[str, tuple[str, str]] = field(default_factory=lambda: dict(DEFAULT_MODELS))
 
 
@@ -643,6 +645,66 @@ def agy_command_names() -> list[str]:
     return [rule[len("command(") : -1] for rule in AGY_ALLOW]
 
 
+# The CLI itself could not work (usage limit, auth). Such a run says nothing about the
+# code, so it must never count as a review verdict or a failed build attempt.
+RUNNER_RETRY_SECONDS = 15 * 60
+_RUNNER_DOWN = re.compile(
+    r"hit your [\w -]*limit|usage limit|rate[ -]?limit|quota exceeded|limit · resets"
+    r"|insufficient (?:credits|quota)|credit balance|not logged in|unauthori[sz]ed"
+    r"|authentication (?:failed|error)|invalid api key",
+    re.I,
+)
+
+
+class RunnerUnavailable(RuntimeError):
+    """A CLI stayed unusable (limit, auth) for longer than --max-wait-hours."""
+
+
+def runner_failure(reply: str, output: str, returncode: int | None) -> str | None:
+    """Why a run produced no usable answer because the CLI failed, or None if it worked."""
+    if AGY_DENIED_MARK in output:
+        return None  # the agent used a forbidden command; handled as build feedback
+    if len(reply.strip()) < 600:
+        for line in output.splitlines():
+            if _RUNNER_DOWN.search(line):
+                return line.strip()[:200]
+    if returncode not in (0, None) and not reply.strip():
+        return f"exit code {returncode}, 출력 없음"
+    return None
+
+
+def ping_runner(runner: str, cwd: Path, git_dir: Path, models: dict[str, tuple[str, str]]) -> bool:
+    last = Path(tempfile.gettempdir()) / f"orchestrate-ping-{runner}.txt"
+    cmd = runner_command(
+        runner, cwd, git_dir, last, read_only=runner != "agy", budget=None, models=models
+    )
+    argv, stdin = invocation(runner, cmd, "Reply with exactly: PONG")
+    try:
+        proc = sh(argv, cwd, check=False, stdin=stdin, timeout=300)
+    except subprocess.TimeoutExpired:
+        return False
+    output = proc.stdout + proc.stderr
+    return "PONG" in proc.stdout and runner_failure(proc.stdout, output, proc.returncode) is None
+
+
+def wait_for_runner(
+    runner: str,
+    cwd: Path,
+    git_dir: Path,
+    models: dict[str, tuple[str, str]],
+    max_wait: int,
+    log,
+) -> bool:
+    """Ping the CLI every RUNNER_RETRY_SECONDS until it answers again, up to max_wait."""
+    deadline = time.monotonic() + max_wait
+    while time.monotonic() < deadline:
+        time.sleep(max(0.0, min(RUNNER_RETRY_SECONDS, deadline - time.monotonic())))
+        if ping_runner(runner, cwd, git_dir, models):
+            return True
+        log(f"{runner} 아직 사용 불가 — {RUNNER_RETRY_SECONDS // 60}분 뒤 다시 확인")
+    return False
+
+
 AGY_DENY = (
     "command(git push)",
     "command(git switch)",
@@ -679,6 +741,7 @@ class Job:
         self.git_dir = ctx.main_repo / ".git"
         self.last_summary = ""
         self.last_output = ""
+        self.last_failure: str | None = None
 
     # ---------------------------------------------------------------- logging
 
@@ -744,9 +807,11 @@ class Job:
         model = self.ctx.models.get(runner, ("", ""))[0]
         self.log(f"{tag}: {runner}({model}) 실행 중 (최대 {self.ctx.timeout // 60}분)")
         started = time.monotonic()
+        returncode: int | None = None
         try:
             proc = sh(argv, self.wt, check=False, stdin=stdin, timeout=self.ctx.timeout)
             reply = proc.stdout
+            returncode = proc.returncode
             output = proc.stdout + ("\n[stderr]\n" + proc.stderr if proc.stderr else "")
         except subprocess.TimeoutExpired as exc:
             partial = exc.stdout or ""
@@ -756,10 +821,30 @@ class Job:
             output = f"TIMEOUT after {self.ctx.timeout}s\n{partial}"
         self.write_log(f"{tag}.out.txt", output)
         self.last_output = output
+        self.last_failure = runner_failure(reply, output, returncode)
         self.log(f"{tag}: 끝 ({(time.monotonic() - started) / 60:.1f}분)")
         if runner == "codex" and last.exists():
             return last.read_text(encoding="utf-8")
         return reply
+
+    def run_agent_reliably(self, runner: str, prompt: str, tag: str, *, read_only: bool) -> str:
+        """run_agent, but a usage-limit/auth failure waits for the CLI and retries instead of
+        being read as the agent's answer."""
+        retry = 0
+        while True:
+            name = tag if retry == 0 else f"{tag}-retry{retry}"
+            reply = self.run_agent(runner, prompt, name, read_only=read_only)
+            if not self.last_failure:
+                return reply
+            reason = self.last_failure
+            self.log(f"{name}: {runner} 사용 불가 ({reason}) — 풀릴 때까지 기다렸다가 다시 실행")
+            notify(f"{runner} 사용 불가, 대기 중: {reason}")
+            if not wait_for_runner(
+                runner, self.wt, self.git_dir, self.ctx.models, self.ctx.runner_max_wait, self.log
+            ):
+                raise RunnerUnavailable(f"{runner} 사용 불가: {reason}")
+            self.log(f"{runner} 다시 사용 가능 — {tag} 재실행")
+            retry += 1
 
     def commit_changes(self, issue: int) -> None:
         """Agents never commit (sandboxes may block .git); the orchestrator does it for them."""
@@ -805,7 +890,9 @@ class Job:
             feedback = "완료 검사가 실패했다:\n\n" + report
         for attempt in range(1, self.max_fix + 2):
             prompt = author_prompt(self.agent, issue, branch, guide, feedback, runner=self.runner)
-            reply = self.run_agent(self.runner, prompt, f"{n}-build{attempt}", read_only=False)
+            reply = self.run_agent_reliably(
+                self.runner, prompt, f"{n}-build{attempt}", read_only=False
+            )
             blocked = parse_marker(reply, "BLOCKED")
             if blocked:
                 self.log(f"#{n} 에이전트가 멈춤: {blocked}")
@@ -941,7 +1028,7 @@ class Job:
         n = issue["number"]
         for rnd in range(1, self.max_review + 1):
             diff = sh(["git", "diff", "origin/main...HEAD"], self.wt).stdout
-            reply = self.run_agent(
+            reply = self.run_agent_reliably(
                 self.reviewer,
                 review_prompt(self.agent, issue, diff),
                 f"{n}-review{rnd}",
@@ -1195,10 +1282,23 @@ def plan_next_issues(ctx: Ctx, agents: Sequence[str], max_new: int, rnd: int) ->
         models=ctx.models,
     )
     print(f"{datetime.now():%H:%M:%S} [planner] 다음 작업 계획 중")
-    try:
-        reply = sh(cmd, ctx.main_repo, check=False, stdin=prompt, timeout=ctx.timeout).stdout
-    except subprocess.TimeoutExpired:
-        reply = ""
+    while True:
+        try:
+            proc = sh(cmd, ctx.main_repo, check=False, stdin=prompt, timeout=ctx.timeout)
+            reply, failure = (
+                proc.stdout,
+                runner_failure(proc.stdout, proc.stdout + proc.stderr, proc.returncode),
+            )
+        except subprocess.TimeoutExpired:
+            reply, failure = "", None
+        if not failure:
+            break
+        print(f"[planner] claude 사용 불가 ({failure}) — 풀릴 때까지 대기")
+        if not wait_for_runner(
+            "claude", ctx.main_repo, ctx.main_repo / ".git", ctx.models, ctx.runner_max_wait, print
+        ):
+            print("[planner] claude가 계속 사용 불가 — 멈춤")
+            return None
     (ctx.log_dir / f"plan{rnd}.out.txt").write_text(reply, encoding="utf-8")
     plan = parse_plan(reply, agents, max_new)
     if plan is None:
@@ -1290,6 +1390,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--max-new-issues", type=int, default=3, help="플래너 1회당 새 이슈 상한")
     ap.add_argument("--merge-method", choices=MERGE_METHODS, default="squash")
     ap.add_argument("--ci-timeout", type=int, default=30 * 60, help="CI 대기 상한(초)")
+    ap.add_argument(
+        "--max-wait-hours",
+        type=float,
+        default=6,
+        help="CLI 사용량 한도·로그인 문제로 막혔을 때 풀리기를 기다리는 최대 시간",
+    )
     args = ap.parse_args(argv)
     if args.auto:
         args.auto_merge = args.loop = args.plan = True
@@ -1323,6 +1429,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         auto_merge=args.auto_merge and not args.dry_run,
         merge_method=args.merge_method,
         ci_timeout=args.ci_timeout,
+        runner_max_wait=int(args.max_wait_hours * 3600),
         models=models,
     )
     print(f"로그: {log_dir}")
