@@ -660,12 +660,23 @@ class RunnerUnavailable(RuntimeError):
     """A CLI stayed unusable (limit, auth) for longer than --max-wait-hours."""
 
 
+_ANSWER_MARKER = re.compile(r"^[\s>*`_-]*(?:VERDICT|SUMMARY|BLOCKED)\s*[:：]", re.M)
+FAILURE_TAIL_LINES = 15
+
+
 def runner_failure(reply: str, output: str, returncode: int | None) -> str | None:
-    """Why a run produced no usable answer because the CLI failed, or None if it worked."""
+    """Why a run produced no usable answer because the CLI failed, or None if it worked.
+
+    Only the reply and the last few log lines are checked: codex echoes the whole session
+    (prompt, diffs, git log) to stderr, and that text can mention "usage limit" itself.
+    """
     if AGY_DENIED_MARK in output:
         return None  # the agent used a forbidden command; handled as build feedback
+    if _ANSWER_MARKER.search(reply) or isinstance(extract_json(reply), dict):
+        return None  # a real answer (verdict, summary, plan) means the CLI worked
     if len(reply.strip()) < 600:
-        for line in output.splitlines():
+        recent = [*reply.splitlines(), *output.splitlines()[-FAILURE_TAIL_LINES:]]
+        for line in recent:
             if _RUNNER_DOWN.search(line):
                 return line.strip()[:200]
     if returncode not in (0, None) and not reply.strip():

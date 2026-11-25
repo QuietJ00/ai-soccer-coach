@@ -325,3 +325,18 @@ def test_run_agent_reliably_waits_then_retries(tmp_path, monkeypatch):
     replies = iter([("limit", "hit your limit")])
     with pytest.raises(orch.RunnerUnavailable):
         job.run_agent_reliably("claude", "p", "43-review1", read_only=True)
+
+
+def test_runner_failure_ignores_echoed_session_text():
+    # codex prints the whole session to stderr; a git log line there mentions "usage limits"
+    echoed = "\n".join(
+        ["OpenAI Codex v0.169.0", "906a856 [claude] orchestrator: wait out CLI usage limits"]
+        + [f"line {i}" for i in range(40)]
+    )
+    reply = "문제 없음\nVERDICT: APPROVE"
+    assert orch.runner_failure(reply, reply + "\n[stderr]\n" + echoed, 0) is None
+    # even without a marker, text far above the tail is not scanned
+    assert orch.runner_failure("ok", "ok\n[stderr]\n" + echoed, 0) is None
+    # but a limit error at the end of the log still counts
+    tail_error = echoed + "\nERROR: You've hit your usage limit. Try again later."
+    assert orch.runner_failure("", tail_error, 1).startswith("ERROR: You've hit")
