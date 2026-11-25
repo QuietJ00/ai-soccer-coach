@@ -3,8 +3,9 @@
     python -m soccer_coach.sim.demo                    # everything, league scoring
     python -m soccer_coach.sim.demo --scheme knockout --seed 7
     python -m soccer_coach.sim.demo --section policy
+    python -m soccer_coach.sim.demo --model data       # StatsBomb-fitted transition model
 
-Uses the hand-set ToyTransitionModel until a data-estimated model lands.
+Default model: the hand-set ToyTransitionModel (`--model toy`).
 """
 
 from __future__ import annotations
@@ -27,9 +28,9 @@ from soccer_coach.mdp.spaces import (
     Values,
     initial_state,
 )
-from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.mdp.transition import TransitionModel
 from soccer_coach.sim.baselines import BASELINES
+from soccer_coach.sim.models import DEFAULT_MODEL, MODEL_KO, MODEL_NAMES, load_model
 from soccer_coach.sim.simulate import evaluate_mc, simulate_match
 from soccer_coach.solver.value_iteration import evaluate_policy, solve
 
@@ -152,7 +153,8 @@ def format_baselines(
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="AI 축구 코치 데모 (toy 모델)")
+    parser = argparse.ArgumentParser(description="AI 축구 코치 데모")
+    parser.add_argument("--model", choices=MODEL_NAMES, default=DEFAULT_MODEL, help="전이 모델")
     parser.add_argument("--scheme", choices=[s.value for s in RewardScheme], default="league")
     parser.add_argument("--seed", type=int, default=3, help="경기 시뮬레이션 시드")
     parser.add_argument("--sub-cost", type=float, default=0.02, help="교체 1회당 비용")
@@ -161,10 +163,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     scheme = RewardScheme(args.scheme)
-    model = ToyTransitionModel()
+    model = load_model(args.model)
     values, policy = solve(model, scheme, sub_cost=args.sub_cost)
     label = "리그전 (승 3 / 무 1 / 패 0)" if scheme is RewardScheme.LEAGUE else "토너먼트"
-    print(f"AI 축구 코치 데모 | 보상: {label} | 모델: toy (손으로 정한 파라미터)\n")
+    print(f"AI 축구 코치 데모 | 보상: {label} | 모델: {MODEL_KO[args.model]}\n")
 
     if args.section in ("all", "match"):
         print(f"[1] 경기 시뮬레이션 (seed {args.seed})")

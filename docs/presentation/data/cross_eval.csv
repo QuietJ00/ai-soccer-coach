@@ -1,0 +1,11 @@
+policy,kind,solved_on,eval_model,expected_points,optimal_points,regret
+pi_star_toy,mdp,toy,toy,1.377865,1.377865,0.000000
+pi_star_toy,mdp,toy,data,1.276606,1.726521,0.449915
+pi_star_data,mdp,data,toy,0.915830,1.377865,0.462034
+pi_star_data,mdp,data,data,1.726521,1.726521,0.000000
+never_change,baseline,,toy,1.205946,1.377865,0.171918
+never_change,baseline,,data,1.327467,1.726521,0.399054
+habitual_subs,baseline,,toy,1.219979,1.377865,0.157885
+habitual_subs,baseline,,data,1.262886,1.726521,0.463635
+chase_or_protect,baseline,,toy,1.258591,1.377865,0.119273
+chase_or_protect,baseline,,data,1.283008,1.726521,0.443513
