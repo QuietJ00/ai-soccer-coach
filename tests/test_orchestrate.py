@@ -1,0 +1,113 @@
+"""Tests for the pure helpers in scripts/orchestrate.py (no git, gh or agent calls)."""
+
+import importlib.util
+from pathlib import Path
+
+import pytest
+
+_PATH = Path(__file__).resolve().parents[1] / "scripts" / "orchestrate.py"
+_spec = importlib.util.spec_from_file_location("orchestrate", _PATH)
+assert _spec and _spec.loader
+orch = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(orch)
+
+
+def test_slugify_drops_area_tag_and_punctuation():
+    title = "[data] Estimate goal rates (Poisson regression on xG) as a TransitionModel"
+    assert orch.slugify(title) == "estimate-goal-rates-poisson"
+    assert orch.slugify("[viz] ???") == "task"
+
+
+@pytest.mark.parametrize(
+    ("agent", "path"),
+    [
+        ("codex", "src/soccer_coach/data/goal_rates.py"),
+        ("codex", "tests/test_data_goal_rates.py"),
+        ("antigravity", "notebooks/interim.ipynb"),
+        ("antigravity", "src/soccer_coach/viz/curves.py"),
+        ("claude", "src/soccer_coach/solver/dqn.py"),
+        ("claude", "tests/test_simulate.py"),
+    ],
+)
+def test_own_area_is_allowed(agent, path):
+    assert orch.area_violations(agent, [path]) == []
+
+
+@pytest.mark.parametrize(
+    ("agent", "path"),
+    [
+        ("codex", "src/soccer_coach/solver/dqn.py"),
+        ("codex", "src/soccer_coach/mdp/transition.py"),
+        ("claude", "src/soccer_coach/mdp/spaces.py"),
+        ("claude", "tests/test_data_statsbomb.py"),
+        ("claude", "src/soccer_coach/viz/policy_heatmap.py"),
+        ("antigravity", "pyproject.toml"),
+        ("antigravity", "README.md"),
+    ],
+)
+def test_foreign_area_and_contract_are_rejected(agent, path):
+    problems = orch.area_violations(agent, [path])
+    assert len(problems) == 1 and problems[0].startswith(path)
+
+
+def test_parse_verdict_takes_last_line_and_tolerates_markdown():
+    text = "VERDICT: APPROVE 예시\n문제 목록...\n**VERDICT: CHANGES**"
+    assert orch.parse_verdict(text) == "CHANGES"
+    assert orch.parse_verdict("ok\n`VERDICT: approve`") == "APPROVE"
+    assert orch.parse_verdict("no verdict here") is None
+
+
+def test_parse_marker_summary_and_blocked():
+    assert orch.parse_marker("work...\nSUMMARY: added loader", "SUMMARY") == "added loader"
+    assert orch.parse_marker("BLOCKED: 계약 변경 필요", "BLOCKED") == "계약 변경 필요"
+    assert orch.parse_marker("nothing", "BLOCKED") is None
+
+
+def test_eligible_issues_skips_claimed_and_filters():
+    issues = [
+        {"number": 8, "labels": [{"name": "status:in-progress"}]},
+        {"number": 6, "labels": [{"name": "agent:codex"}]},
+        {"number": 5, "labels": []},
+    ]
+    assert [i["number"] for i in orch.eligible_issues(issues)] == [5, 6]
+    assert [i["number"] for i in orch.eligible_issues(issues, only=[6, 8])] == [6]
+
+
+def test_dependencies_parsing():
+    assert orch.dependencies("Fit λ.\n\nDepends on #5") == {5}
+    assert orch.dependencies("Blocked by #4, #5") == {4, 5}
+    assert orch.dependencies("선행: #7") == {7}
+    assert orch.dependencies("mentions #9 in passing") == set()
+    assert orch.dependencies(None) == set()
+
+
+def test_eligible_issues_waits_for_open_dependencies():
+    issues = [{"number": 6, "labels": [], "body": "Depends on #5"}]
+    assert orch.eligible_issues(issues, open_numbers={5, 6}) == []
+    assert [i["number"] for i in orch.eligible_issues(issues, open_numbers={6})] == [6]
+
+
+def test_parse_assignments_validates():
+    got = orch.parse_assignments(["antigravity=claude"], orch.DEFAULT_RUNNER)
+    assert got["antigravity"] == "claude" and got["codex"] == "codex"
+    with pytest.raises(SystemExit):
+        orch.parse_assignments(["gemini=claude"], orch.DEFAULT_RUNNER)
+
+
+def test_runner_commands_never_allow_push_for_claude(tmp_path):
+    cmd = orch.runner_command(
+        "claude", tmp_path, tmp_path / ".git", tmp_path / "last", read_only=False, budget=None
+    )
+    deny = cmd[cmd.index("--disallowedTools") + 1 : cmd.index("--allowedTools")]
+    assert "Bash(git push:*)" in deny and "Bash(gh:*)" in deny
+    review = orch.runner_command(
+        "codex", tmp_path, tmp_path / ".git", tmp_path / "last", read_only=True, budget=None
+    )
+    assert review[review.index("-s") + 1] == "read-only"
+
+
+def test_author_prompt_includes_issue_rules_and_feedback():
+    issue = {"number": 6, "title": "[data] Goal rates", "body": "Fit log λ"}
+    text = orch.author_prompt("codex", issue, "codex/6-goal-rates", "", feedback="pytest failed")
+    assert "#6" in text and "Fit log λ" in text and "codex/6-goal-rates" in text
+    assert "git push" in text and "pytest failed" in text
