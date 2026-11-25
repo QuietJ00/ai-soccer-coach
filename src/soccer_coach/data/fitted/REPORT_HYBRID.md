@@ -11,7 +11,7 @@ Input SHA256: `7af5af22a1da312c496498bee439f0030bd9d75fdc79bcccbe6e377a9e3f54a7`
 
 Excluded 1 rows with a substitution after the ordinary allowance was exhausted; the shared MDP cannot represent that action.
 
-Selected target=xg, L2=10.0, k=0.1, fatigue cutoffs=[40.0, 70.0].
+Selected target=xg, L2=10.0, k=0.1, fatigue cutoffs=(40.0, 70.0).
 Held-out goal LL=-0.519442; fatigue+red LL=-0.350862.
 LL is per team-interval; goal LL sums for/against using actual goal counts.
 
@@ -32,7 +32,7 @@ Mean goal log-likelihood (higher is better); regressions independently select ta
 | state_only | -0.520303 | -0.480301 |
 | hybrid | -0.519442 | -0.478206 |
 
-State-only: target=xg, L2=0.1, k=0.1, fatigue cutoffs=[40.0, 70.0]. Retains score, time, manpower and pre-action fatigue; removes stance/sub indicators and the substitution reset from goal features. Transition mechanics are unchanged.
+State-only: target=xg, L2=0.1, k=0.1, fatigue cutoffs=(40.0, 70.0). Retains score, time, manpower and pre-action fatigue; removes stance/sub indicators and the substitution reset from goal features. Transition mechanics are unchanged.
 
 ## Toy-centred Gaussian prior (MAP)
 
