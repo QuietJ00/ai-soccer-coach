@@ -244,7 +244,8 @@ def plot_coefficients(
     if intercept_for is not None and intercept_ag is not None:
         base_info = label(
             f"기준 5분 득점률(절편): 우리 {intercept_for:.4f}, 상대 {intercept_ag:.4f} | ",
-            f"Baseline 5-min rate (intercept): for={intercept_for:.4f}, against={intercept_ag:.4f} | ",
+            f"Baseline 5-min rate (intercept): for={intercept_for:.4f}, "
+            f"against={intercept_ag:.4f} | ",
         )
     note = base_info + label(
         "주의: 관측 데이터 교란(confounding)과 표본 한계로 인과적 전술 효과로 해석할 수 없음",
@@ -363,7 +364,8 @@ def plot_model_fit(
     ax.set_xticklabels([_model_label(m) for m in ordered], fontsize=9.5)
     ax.set_ylabel(
         label(
-            "Test 평균 득점 로그우도 (높을수록 우수)", "Test Mean Goal Log-Likelihood (higher=better)"
+            "Test 평균 득점 로그우도 (높을수록 우수)",
+            "Test Mean Goal Log-Likelihood (higher=better)",
         ),
         fontsize=9.6,
     )
@@ -385,15 +387,17 @@ def plot_model_fit(
 
     note = label(
         "데이터 모델(-0.47876)과 상수 모델(-0.47806)의 차이는 -0.00071로 예측력이 거의 비슷하다.",
-        "Data model (-0.47876) is nearly tied with constant baseline (-0.47806); difference is -0.00071.",
+        "Data model (-0.47876) is nearly tied with constant (-0.47806); diff = -0.00071.",
     )
     if "data" in scores and "constant" in scores:
         d_ll = scores["data"]
         c_ll = scores["constant"]
         diff = d_ll - c_ll
         note = label(
-            f"데이터 모델({d_ll:.5f})과 상수 모델({c_ll:.5f})의 차이는 {diff:+.5f}로 예측력이 거의 비슷하다.",
-            f"Data ({d_ll:.5f}) vs constant ({c_ll:.5f}): diff = {diff:+.5f} (near-tied predictive fit).",
+            f"데이터 모델({d_ll:.5f})과 상수 모델({c_ll:.5f})의 차이는 "
+            f"{diff:+.5f}로 예측력이 거의 비슷하다.",
+            f"Data ({d_ll:.5f}) vs constant ({c_ll:.5f}): "
+            f"diff = {diff:+.5f} (near-tied predictive fit).",
         )
     fig.text(0.5, 0.01, note, ha="center", va="bottom", fontsize=8.5, color="#4A5568")
     fig.tight_layout(rect=(0.0, 0.06, 1.0, 1.0))
@@ -428,7 +432,7 @@ def _parse_cross_eval_csv(path: Path) -> tuple[list[str], list[str], np.ndarray]
             grid[s_idx[r[solve_col]], e_idx[r[eval_col]]] = float(r[val_col])
         return solvers, evals, grid
 
-    # Wide matrix format: first column is solved-on model, remaining columns are evaluated-on models.
+    # Wide matrix format: first column = solved-on model, rest = evaluated-on models.
     row_col = fieldnames[0]
     evals = fieldnames[1:]
     solvers = [r[row_col] for r in rows]
@@ -453,7 +457,9 @@ def plot_cross_eval(
     configure_style()
     solvers, evals, grid = _parse_cross_eval_csv(path)
 
-    fig, ax = plt.subplots(figsize=(max(6.2, 2.2 * len(evals) + 2.2), max(4.2, 1.2 * len(solvers) + 1.8)))
+    fig, ax = plt.subplots(
+        figsize=(max(6.2, 2.2 * len(evals) + 2.2), max(4.2, 1.2 * len(solvers) + 1.8))
+    )
     im = ax.imshow(grid, cmap="YlGnBu", aspect="auto")
 
     finite = grid[np.isfinite(grid)]
@@ -510,8 +516,10 @@ def plot_data_vs_toy_policy(
         },
         title=title
         or label(
-            f"Toy vs StatsBomb 데이터 모델 최적 정책 비교 (리그, sub_cost={sub_cost}) — 5강 MDP / 6강 MLE",
-            f"Toy vs StatsBomb Data Model Policy (League, sub_cost={sub_cost}) — Lec 5 MDP / Lec 6 MLE",
+            f"Toy vs StatsBomb 데이터 모델 최적 정책 비교 (리그, sub_cost={sub_cost}) "
+            "— 5강 MDP / 6강 MLE",
+            f"Toy vs StatsBomb Data Model Policy (League, sub_cost={sub_cost}) "
+            "— Lec 5 MDP / Lec 6 MLE",
         ),
     )
 

@@ -12,6 +12,7 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
 import pytest
+from matplotlib.container import BarContainer, ErrorbarContainer
 from matplotlib.figure import Figure
 
 from soccer_coach.viz.data_model import (
@@ -67,9 +68,12 @@ def test_plot_coefficients_bar_count_and_ci() -> None:
         ax = fig.axes[0]
         # 3 non-intercept features x 2 (scoring + conceding) = 6 bars
         assert len(ax.patches) == 6
-        assert len(ax.containers) == 2
+        bar_containers = [c for c in ax.containers if isinstance(c, BarContainer)]
+        err_containers = [c for c in ax.containers if isinstance(c, ErrorbarContainer)]
+        assert len(bar_containers) == 2
+        assert len(err_containers) == 2
         # Errorbar containers should be present when bootstrap CI exists
-        assert all(c.errorbar is not None for c in ax.containers)
+        assert all(c.errorbar is not None for c in bar_containers)
     finally:
         plt.close(fig)
 
@@ -82,7 +86,11 @@ def test_plot_coefficients_without_ci_and_with_intercept() -> None:
         ax = fig.axes[0]
         # All 4 features x 2 = 8 bars
         assert len(ax.patches) == 8
-        assert all(c.errorbar is None for c in ax.containers)
+        bar_containers = [c for c in ax.containers if isinstance(c, BarContainer)]
+        err_containers = [c for c in ax.containers if isinstance(c, ErrorbarContainer)]
+        assert len(bar_containers) == 2
+        assert len(err_containers) == 0
+        assert all(c.errorbar is None for c in bar_containers)
     finally:
         plt.close(fig)
 
