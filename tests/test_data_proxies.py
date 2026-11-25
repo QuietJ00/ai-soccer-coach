@@ -9,11 +9,11 @@ pd = pytest.importorskip("pandas", reason="install .[data,dev] to run data tests
 
 from soccer_coach.data.proxies import (  # noqa: E402
     aggregate_substitutions,
-    calibrate_stance_thresholds,
     classify_substitution,
     completed_final_third_pass,
+    formation_from_tactics,
+    parse_formation,
     position_line,
-    stance_from_field_tilt,
     substitution_changes,
 )
 from soccer_coach.data.statsbomb import (  # noqa: E402
@@ -21,9 +21,8 @@ from soccer_coach.data.statsbomb import (  # noqa: E402
     StatsBombCache,
     build_intervals,
     events_to_intervals,
-    fatigue_training_matches,
 )
-from soccer_coach.mdp.spaces import Stance, SubType  # noqa: E402
+from soccer_coach.mdp.spaces import SubType  # noqa: E402
 
 LINES = ["Goalkeeper", "Center Back", "Center Midfield", "Center Forward"]
 
@@ -87,13 +86,18 @@ def lineup(team, base):
         0,
         team,
         tactics={
+            "formation": 442,
             "lineup": [
                 {
                     "player": {"id": base + i},
-                    "position": {"name": "Goalkeeper" if i == 0 else "Center Back"},
+                    "position": {
+                        "name": "Goalkeeper"
+                        if i == 0
+                        else ("Center Forward" if i >= 9 else "Center Back")
+                    },
                 }
                 for i in range(11)
-            ]
+            ],
         },
     )
 
@@ -148,34 +152,6 @@ def test_completed_final_third_pass_definition():
     assert not completed_final_third_pass(incomplete)
 
 
-def test_stance_terciles_are_training_only_and_ties_are_balanced():
-    frame = pd.DataFrame(
-        {
-            "match_id": [1] * 4 + [2] * 2,
-            "field_tilt": [0, 0.3, 0.6, 0.9, 1, 1],
-        }
-    )
-    cutoffs = calibrate_stance_thresholds(frame, [1])
-    assert cutoffs == pytest.approx((0.3, 0.6))
-    frame.loc[frame.match_id == 2, "field_tilt"] = -100
-    assert calibrate_stance_thresholds(frame, [1]) == cutoffs
-    assert stance_from_field_tilt(0.2, cutoffs) == Stance.DEFENSIVE
-    assert stance_from_field_tilt(0.3, cutoffs) == Stance.BALANCED
-    assert stance_from_field_tilt(0.6, cutoffs) == Stance.BALANCED
-    assert stance_from_field_tilt(0.7, cutoffs) == Stance.ATTACKING
-
-
-def test_missing_training_tilt_does_not_use_held_out_and_constant_ties_remain_neutral():
-    frame = pd.DataFrame({"match_id": [1, 2], "field_tilt": [float("nan"), 0.9]})
-    assert calibrate_stance_thresholds(frame, [1]) is None
-    assert stance_from_field_tilt(0.9, None) == Stance.BALANCED
-    assert stance_from_field_tilt(float("nan"), (0.3, 0.6)) == Stance.BALANCED
-    frame.loc[0, "field_tilt"] = 0.5
-    cutoffs = calibrate_stance_thresholds(frame, [1])
-    assert cutoffs == (0.5, 0.5)
-    assert stance_from_field_tilt(0.5, cutoffs) == Stance.BALANCED
-
-
 def test_interval_conversion_labels_positions_field_tilt_and_missing_evidence():
     events = [lineup("Home", 0), lineup("Away", 100)]
     events += [
@@ -200,17 +176,15 @@ def test_interval_conversion_labels_positions_field_tilt_and_missing_evidence():
         ),
         event("Pass", 48, period=1, location=[100, 30]),
     ]
-    frame = events_to_intervals(
-        events, match_id=42, teams=("Home", "Away"), stance_thresholds=(0.3, 0.7)
-    )
+    frame = events_to_intervals(events, match_id=42, teams=("Home", "Away"))
     home = frame.query("team == 'Home'").set_index("t")
     away = frame.query("team == 'Away'").set_index("t")
     assert home.loc[2, "sub_type"] == "ATTACKING"
     assert home.loc[0, "sub_type"] == "NONE"
     assert home.loc[2, "field_tilt"] == pytest.approx(0.75)
     assert away.loc[2, "field_tilt"] == pytest.approx(0.25)
-    assert home.loc[2, "stance_proxy"] == "ATTACKING"
-    assert away.loc[2, "stance_proxy"] == "DEFENSIVE"
+    assert home.loc[2, "stance_proxy"] == "BALANCED"
+    assert away.loc[2, "stance_proxy"] == "BALANCED"
     assert home.loc[0, "stance_proxy"] == "BALANCED"
     assert pd.isna(home.loc[0, "field_tilt"])
     assert home.loc[8, "sub_type"] == "LIKE_FOR_LIKE"
@@ -221,26 +195,157 @@ def test_interval_conversion_labels_positions_field_tilt_and_missing_evidence():
     assert home.loc[2, "final_third_passes_for"] == away.loc[2, "final_third_passes_against"]
 
 
-def test_dataset_builder_freezes_stance_cutoffs_on_shared_training_matches(tmp_path):
-    training = fatigue_training_matches(list(range(10)))
+@pytest.mark.parametrize(
+    "raw,tiers,attackers",
+    [
+        (442, (4, 4, 2), 2),
+        (433, (4, 3, 3), 3),
+        ("4-2-3-1", (4, 2, 3, 1), 4),
+        (3421, (3, 4, 2, 1), 3),
+        ("41212", (4, 1, 2, 1, 2), 3),
+        (441, (4, 4, 1), 1),
+    ],
+)
+def test_formation_parsing_and_explicit_digit_fallback(raw, tiers, attackers):
+    assert parse_formation(raw) == tiers
+    shape = formation_from_tactics({"formation": raw})
+    assert shape.attackers == attackers
+    assert shape.count_source == "formation_digits"
 
+
+@pytest.mark.parametrize("raw", [None, True, 0, 44, 4033, 4322, 433.0, "4-x-2", "４３３"])
+def test_invalid_formations_are_rejected_and_remain_missing(raw):
+    with pytest.raises(ValueError):
+        parse_formation(raw)
+    assert formation_from_tactics({"formation": raw}) is None
+
+
+def test_formation_counts_fw_wingers_attacking_midfield_from_roles():
+    roles = [
+        "Goalkeeper",
+        "Right Back",
+        "Center Back",
+        "Center Back",
+        "Left Back",
+        "Right Center Midfield",
+        "Left Center Midfield",
+        "Right Wing",
+        "Center Attacking Midfield",
+        "Left Wing",
+        "Center Forward",
+    ]
+    tactics = {"formation": 4231, "lineup": [{"position": {"name": role}} for role in roles]}
+    assert formation_from_tactics(tactics).attackers == 4
+    assert formation_from_tactics(tactics).count_source == "lineup_roles"
+    roles[7:10] = ["Right Midfield", "Center Midfield", "Left Midfield"]
+    tactics = {"formation": 4141, "lineup": [{"position": {"name": role}} for role in roles]}
+    assert formation_from_tactics(tactics).attackers == 1  # ordinary midfield is not all AM
+    assert (
+        formation_from_tactics(
+            {
+                "formation": 4231,
+                "lineup": [
+                    {"position": {"id": identity}}
+                    for identity in (1, 2, 3, 5, 6, 13, 15, 17, 19, 21, 23)
+                ],
+            }
+        ).attackers
+        == 4
+    )
+
+
+def convert(events):
+    return events_to_intervals(events, match_id=42, teams=("Home", "Away"))
+
+
+def shift(formation, minute, team="Home", period=1, **fields):
+    return event("Tactical Shift", minute, team, period, tactics={"formation": formation}, **fields)
+
+
+def test_stance_uses_interval_start_own_baseline_and_returns_to_original_shape():
+    away = lineup("Away", 100)
+    away["tactics"] = {"formation": 433}
+    # A formation-only Starting XI is not sufficient for fatigue: retain the lineup.
+    away["tactics"]["lineup"] = lineup("Away", 100)["tactics"]["lineup"]
+    away["tactics"]["lineup"][-3]["position"]["name"] = "Left Wing"
+    events = [
+        lineup("Home", 0),
+        away,
+        shift(4231, 12),
+        shift(4411, 20),
+        shift(433, 25),
+        shift(541, 30),
+        shift(442, 35),
+    ]
+    frame = convert(events)
+    home = frame.query("team == 'Home'").set_index("t")
+    assert home.loc[2, "stance_proxy"] == "BALANCED"  # 12:00 is in the future at 10:00
+    assert home.loc[3, "stance_proxy"] == "ATTACKING"
+    assert home.loc[4, "stance_proxy"] == "BALANCED"  # same attack count, different code
+    assert home.loc[5, "stance_proxy"] == "ATTACKING"  # exact-boundary shift applies now
+    assert home.loc[6, "stance_proxy"] == "DEFENSIVE"
+    assert home.loc[7, "stance_proxy"] == "BALANCED"  # restored kickoff shape
+    assert home.loc[3, "formation"] == 4231
+    assert home.loc[3, "starting_formation"] == 442
+    assert home.loc[3, "attacking_players"] == 4
+    assert home.loc[3, "starting_attacking_players"] == 2
+    assert set(frame.query("team == 'Away'").stance_proxy) == {"BALANCED"}
+
+
+def test_no_shift_stays_balanced_and_both_teams_can_choose_attacking():
+    fixture = [lineup("Home", 0), lineup("Away", 100)]
+    assert set(convert(fixture).stance_proxy) == {"BALANCED"}
+    fixture += [shift(4231, 10), shift(4231, 10, "Away")]
+    assert set(convert(fixture).query("t == 2").stance_proxy) == {"ATTACKING"}
+
+
+def test_stoppage_period_order_and_extra_time_cannot_change_interval_stance():
+    fixture = [
+        lineup("Home", 0),
+        lineup("Away", 100),
+        shift(4231, 47),
+        shift(541, 45, period=2),
+        shift(4231, 90, period=2),
+    ]
+    before = convert(fixture)
+    fixture += [shift(433, 0, period=3), shift(433, 0, period=4), shift(433, 0, period=5)]
+    pd.testing.assert_frame_equal(before, convert(fixture))
+    home = before.query("team == 'Home'").set_index("t")
+    assert home.loc[8, "stance_proxy"] == "BALANCED"
+    assert home.loc[9, "stance_proxy"] == "DEFENSIVE"  # 2nd-half 45:00 follows 1st-half 47:00
+    assert home.loc[17, "stance_proxy"] == "DEFENSIVE"  # 90:00 shift is after the 85:00 start
+    first_half_only = convert(fixture[:3]).query("team == 'Home'").set_index("t")
+    assert first_half_only.loc[9, "stance_proxy"] == "ATTACKING"
+
+
+def test_missing_kickoff_formation_is_not_filled_from_future_shifts():
+    fixture = [lineup("Home", 0), lineup("Away", 100), shift(4231, 10)]
+    fixture[0]["tactics"].pop("formation")
+    home = convert(fixture).query("team == 'Home'")
+    assert set(home.stance_proxy) == {"BALANCED"}
+    assert home.formation_missing.eq(1).all()
+    assert home.starting_formation.isna().all()
+    fixture = [lineup("Home", 0), lineup("Away", 100), shift(None, 10), shift(442, 20)]
+    home = convert(fixture).query("team == 'Home'").set_index("t")
+    assert home.loc[2, "formation_missing"] == 1
+    assert home.loc[4, "formation_missing"] == 0
+
+
+def test_dataset_builder_stance_is_independent_of_pass_dominance(tmp_path):
     def client(flip):
         def match_events(match_id, **kwargs):
-            count = match_id + 1 if match_id in training else (10 if flip else 0)
-            fixture = [lineup("Home", 0), lineup("Away", 100)]
-            fixture += [event("Pass", 1, "Home", location=[90, 30]) for _ in range(count)]
-            fixture += [event("Pass", 1, "Away", location=[90, 30]) for _ in range(10 - count)]
+            fixture = [lineup("Home", 0), lineup("Away", 100), shift(4231, 10)]
+            fixture += [event("Pass", 11, "Home" if flip else "Away", location=[90, 30])]
             return {str(i): item for i, item in enumerate(fixture)}
 
         return SimpleNamespace(
             competitions=lambda **kwargs: [{"competition_id": 43, "season_id": 3}],
             matches=lambda *args, **kwargs: [
                 {
-                    "match_id": match_id,
+                    "match_id": 42,
                     "home_team": {"home_team_name": "Home"},
                     "away_team": {"away_team_name": "Away"},
                 }
-                for match_id in range(10)
             ],
             events=match_events,
         )
@@ -253,14 +358,8 @@ def test_dataset_builder_freezes_stance_cutoffs_on_shared_training_matches(tmp_p
         StatsBombCache(tmp_path / "second", client(True)),
         (Competition(43, 3, 3),),
     )
-    calibration = metadata["stance_calibration"]
-    assert calibration["training_match_ids"] == training
-    assert (
-        calibration["training_match_ids"] == metadata["fatigue_calibration"]["training_match_ids"]
-    )
-    assert calibration["training_observations"] == 14
-    assert calibration["thresholds"] == changed_metadata["stance_calibration"]["thresholds"]
-    pd.testing.assert_frame_equal(
-        first[first.match_id.isin(training)],
-        second[second.match_id.isin(training)],
-    )
+    assert first.stance_proxy.equals(second.stance_proxy)
+    assert not first.field_tilt.equals(second.field_tilt)
+    assert metadata["stance_proxy"] == changed_metadata["stance_proxy"]
+    assert "stance_calibration" not in metadata
+    assert metadata["stance_proxy"]["missing_formation_rows"] == 0

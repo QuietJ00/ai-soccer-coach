@@ -10,18 +10,22 @@ For multiple replacements in one interval, sum the signed line changes:
 positive -> ATTACKING, negative -> DEFENSIVE, zero -> LIKE_FOR_LIKE.
 An empty interval is NONE. Opposite equal changes cancel by this convention.
 
-Stance uses field tilt: our completed passes starting at x>80 divided by both
-teams' completed passes starting at x>80, in StatsBomb's 120x80 coordinates.
-Set-piece passes are included. Missing pass outcome means completed. No such
-passes -> missing tilt -> BALANCED. Training-match terciles alone determine
-cutoffs (COSE361 ML lecture 6 p.33); ties at either cutoff are BALANCED, so
-repeated values are never arbitrarily split. No training evidence -> neutral
-labels rather than cutoffs inferred from held-out/test observations.
+Stance compares the formation at each interval start with that team's own
+Starting XI baseline (MDP lecture 5 p.29/36). Count forwards, wingers, and
+attacking midfielders in the formation event's lineup roles. If roles are
+absent, a coarse digit fallback counts the last tier for three-tier shapes,
+or the last two tiers for deeper shapes. The fallback cannot distinguish all
+midfield roles; it is exposed in the formation snapshot's count_source.
+More attackers -> ATTACKING, fewer -> DEFENSIVE, equal -> BALANCED. Missing
+baseline/current formation -> BALANCED with a missing-data flag. Only periods
+1/2 supply formations; shifts at an interval boundary apply to that interval.
 
-These labels describe observed behavior, not a randomized tactical decision.
-Field tilt shares the outcome window and responds to score, possession, team
-strength, and opponents. A trailing team may attack more. Issue #6 must control
-for score_diff and t; those controls still do not establish causal effects.
+Field tilt and final-third passes remain diagnostics ONLY. No stance cutoffs
+are fitted, and neither pass dominance nor outcome-window events label stance.
+Formation changes still respond to score, time, opponents, and team strength.
+Issue #6 must control for score_diff and t; this remains observational and the
+controls do not establish causality. Fatigue calibration separately preserves
+training-only preprocessing (ML lecture 6 p.33).
 Small conditional action tables prepare the Bayes-net factorization in lecture
 3 (1) p.34-43 / (2) p.13,17,23; no independence or causal claim is fitted here.
 
@@ -32,11 +36,10 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
-import pandas as pd
-
-from soccer_coach.mdp.spaces import Stance, SubType
+from soccer_coach.mdp.spaces import N_STEPS, STEP_MINUTES, Stance, SubType
 
 _POSITION_LINES = {
     "Goalkeeper": 0,
@@ -194,32 +197,102 @@ def completed_final_third_pass(event: Mapping[str, Any]) -> bool:
     )
 
 
-def calibrate_stance_thresholds(
-    table: pd.DataFrame, training_match_ids: Sequence[int]
-) -> tuple[float, float] | None:
-    """Estimate empirical terciles using training matches only (ML p.33)."""
-    tilt = table.loc[table.match_id.isin(training_match_ids), "field_tilt"].dropna()
-    if tilt.empty:
+@dataclass(frozen=True)
+class Formation:
+    """Observed shape and attacking-role count; neither is a new MDP variable."""
+
+    code: int
+    attackers: int
+    count_source: str
+
+
+def parse_formation(formation: int | str) -> tuple[int, ...]:
+    """Parse StatsBomb codes (4231) or readable shapes (4-2-3-1), excluding GK."""
+    if isinstance(formation, bool) or not isinstance(formation, (int, str)):
+        raise ValueError("formation must be an integer code or digit string")
+    code = str(formation).replace("-", "")
+    if not code.isascii() or not code.isdigit():
+        raise ValueError("formation must contain positive ASCII digits")
+    tiers = tuple(int(digit) for digit in code)
+    if not 3 <= len(tiers) <= 5 or 0 in tiers or not 3 <= sum(tiers) <= 10:
+        raise ValueError("formation must have 3..5 positive tiers and at most 10 outfield players")
+    return tiers
+
+
+def formation_from_tactics(tactics: Mapping[str, Any]) -> Formation | None:
+    """Read a formation event, counting FW/wing/AM roles when supplied.
+
+    Role counts distinguish, for example, the ordinary midfield in 4-1-4-1
+    from the advanced line in 4-2-3-1. Invalid/missing shapes remain unknown;
+    later events must not fill a missing kickoff baseline retroactively.
+    """
+    try:
+        tiers = parse_formation(tactics.get("formation"))
+    except ValueError:
         return None
-    if not tilt.map(lambda value: math.isfinite(value) and 0 <= value <= 1).all():
-        raise ValueError("training field tilt must be finite and in [0, 1]")
-    low, high = tilt.quantile([1 / 3, 2 / 3])
-    return float(low), float(high)
+    code = int("".join(str(tier) for tier in tiers))
+    lineup = tactics.get("lineup", [])
+    positions = [item.get("position") for item in lineup]
+    if positions and all(position_line(position) is not None for position in positions):
+        attackers = sum(
+            position_line(position) == 3
+            or _name(position)
+            in {"Right Attacking Midfield", "Center Attacking Midfield", "Left Attacking Midfield"}
+            or (isinstance(position, Mapping) and position.get("id") in (18, 19, 20))
+            for position in positions
+        )
+        return Formation(code, attackers, "lineup_roles")
+    attackers = tiers[-1] if len(tiers) == 3 else sum(tiers[-2:])
+    return Formation(code, attackers, "formation_digits")
 
 
-def stance_from_field_tilt(tilt: float, thresholds: tuple[float, float] | None) -> Stance:
-    """Classify tilt; missing observations/cutoffs and cutoff ties are BALANCED."""
-    if thresholds is None:
+def stance_from_formation(current: Formation | None, starting: Formation | None) -> Stance:
+    """Compare attacking counts to our own kickoff baseline, never the opponent's."""
+    if current is None or starting is None or current.attackers == starting.attackers:
         return Stance.BALANCED
-    low, high = thresholds
-    if not 0 <= low <= high <= 1:
-        raise ValueError("stance thresholds must satisfy 0 <= low <= high <= 1")
-    if math.isnan(tilt):
-        return Stance.BALANCED
-    if not math.isfinite(tilt) or not 0 <= tilt <= 1:
-        raise ValueError("field tilt must be finite and in [0, 1], or missing")
-    if tilt < low:
-        return Stance.DEFENSIVE
-    if tilt > high:
-        return Stance.ATTACKING
-    return Stance.BALANCED
+    return Stance.ATTACKING if current.attackers > starting.attackers else Stance.DEFENSIVE
+
+
+def interval_formations(
+    events: Sequence[dict[str, Any]], teams: Sequence[str]
+) -> tuple[dict[str, Formation | None], dict[str, list[Formation | None]]]:
+    """Snapshot known formations at t*5 minutes, including boundary-time shifts.
+
+    Starting XI at kickoff initializes the baseline. A period-1 stoppage shift
+    precedes period 2 even when its nominal minute is later than 45. Extra time
+    and shootouts cannot initialize or update either formation. Within each
+    interval, future shifts cannot affect the label (MDP p.29/36).
+    """
+
+    def clock(event: Mapping[str, Any]) -> tuple[int, float, int]:
+        return (
+            int(event["period"]),
+            float(event.get("minute", 0)) + float(event.get("second", 0)) / 60,
+            int(event.get("index", 0)),
+        )
+
+    ordered = sorted((event for event in events if event.get("period") in (1, 2)), key=clock)
+    starting: dict[str, Formation | None] = dict.fromkeys(teams)
+    initialized: set[str] = set()
+    shifts = []
+    for event in ordered:
+        team, kind = _name(event.get("team")), _name(event.get("type"))
+        if team not in starting:
+            continue
+        if kind == "Starting XI" and clock(event)[:2] == (1, 0.0) and team not in initialized:
+            starting[team] = formation_from_tactics(event.get("tactics", {}))
+            initialized.add(team)
+        elif kind == "Tactical Shift":
+            shifts.append(event)
+    current = starting.copy()
+    snapshots: dict[str, list[Formation | None]] = {team: [] for team in teams}
+    cursor = 0
+    for t in range(N_STEPS):
+        boundary = (1 if t < N_STEPS // 2 else 2, float(t * STEP_MINUTES))
+        while cursor < len(shifts) and clock(shifts[cursor])[:2] <= boundary:
+            event = shifts[cursor]
+            current[_name(event["team"])] = formation_from_tactics(event.get("tactics", {}))
+            cursor += 1
+        for team in teams:
+            snapshots[team].append(current[team])
+    return starting, snapshots

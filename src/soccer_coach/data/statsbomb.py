@@ -4,7 +4,9 @@ One row per (match_id, team, t), 18 rows per team, with columns:
     match_id, team, t, score_diff, subs_left, man_adv,
     xg_for, xg_against, goals_for, goals_against,
     sub_type, stance_proxy, fatigue, fatigue_minutes, sub_position_missing,
-    final_third_passes_for, final_third_passes_against, field_tilt
+    final_third_passes_for, final_third_passes_against, field_tilt,
+    formation, starting_formation, attacking_players, starting_attacking_players,
+    formation_missing, formation_count_source
 
 The state counts and fatigue describe the instant BEFORE the interval.
 Goals/xG describe its events. Periods 3+ (extra time/shootouts) are excluded;
@@ -21,13 +23,15 @@ conversion defaults to 40/70 minutes; explicit cutoffs bypass calibration.
 Goalkeepers are excluded. Any later predictive tuning belongs on held-out data.
 Missing Starting XI is an error rather than silently inventing fatigue.
 
-Substitution labels compare outgoing/incoming position lines. Stance labels use
-training-only terciles of completed final-third pass share (field tilt). These
-are retrospective observations, not causal coaching decisions: losing teams
-may attack more, so #6 must control for score_diff and t. See data/proxies.py
-for role inference, tie/missing-data conventions, and limitations. Standalone
-event conversion requires stance_thresholds to label non-neutral stances;
-build_intervals learns them on the training matches. Multiple
+Substitution labels compare outgoing/incoming position lines. Stance compares
+the formation known at the interval start with the team's own kickoff shape:
+more attacking players -> ATTACKING, fewer -> DEFENSIVE, equal -> BALANCED.
+Starting XI/Tactical Shift supply formation codes and attacking-role counts;
+only periods 1/2 are used. Boundary-time shifts apply to the new interval.
+Field tilt and pass counts are diagnostic only, never stance labels. Formation
+changes respond to score/time, so #6 must still control for score_diff and t;
+these observations do not establish causal tactical effects. See data/proxies.py
+for parsing, role counts, missing-data flags, and digit fallback limitations. Multiple
 substitutions reduce subs_left by their actual player count; a later model's
 single-substitution action is an approximation. Raw events remain cached for #5.
 Exceptional counts beyond the competition limit (e.g. concussion replacements)
@@ -53,9 +57,9 @@ import pandas as pd
 
 from soccer_coach.data.proxies import (
     aggregate_substitutions,
-    calibrate_stance_thresholds,
     completed_final_third_pass,
-    stance_from_field_tilt,
+    interval_formations,
+    stance_from_formation,
     substitution_changes,
 )
 from soccer_coach.mdp.spaces import MAX_SUBS, N_STEPS, Fatigue, clip_score_diff
@@ -82,6 +86,12 @@ COLUMNS = [
     "final_third_passes_for",
     "final_third_passes_against",
     "field_tilt",
+    "formation",
+    "starting_formation",
+    "attacking_players",
+    "starting_attacking_players",
+    "formation_missing",
+    "formation_count_source",
 ]
 
 
@@ -239,7 +249,6 @@ def events_to_intervals(
     teams: tuple[str, str],
     substitution_limit: int = MAX_SUBS,
     fatigue_thresholds: tuple[float, float] = FATIGUE_THRESHOLDS,
-    stance_thresholds: tuple[float, float] | None = None,
 ) -> pd.DataFrame:
     """Pure event aggregation with pre-interval State semantics (MDP p.29, 36).
 
@@ -253,6 +262,7 @@ def events_to_intervals(
         raise ValueError("exactly two distinct team names are required")
     ordered = sorted((e for e in events if e.get("period") in (1, 2)), key=_clock)
     active = {team: _lineup(ordered, team) for team in teams}
+    starting_formations, formations = interval_formations(ordered, teams)
     goals = {team: [0] * N_STEPS for team in teams}
     xg = {team: [0.0] * N_STEPS for team in teams}
     substitutions = {team: [0] * N_STEPS for team in teams}
@@ -330,6 +340,7 @@ def events_to_intervals(
                     active[team].pop(player)
             cursor += 1
         for team, other in (teams, teams[::-1]):
+            current, starting = formations[team][t], starting_formations[team]
             minutes = [max(0.0, t * 5 - entry) for entry, gk in active[team].values() if not gk]
             if not minutes:
                 raise ValueError(f"no active outfield players for {team}")
@@ -352,13 +363,19 @@ def events_to_intervals(
                     "goals_for": goals[team][t],
                     "goals_against": goals[other][t],
                     "sub_type": aggregate_substitutions(line_changes[team][t]).name,
-                    "stance_proxy": stance_from_field_tilt(tilt, stance_thresholds).name,
+                    "stance_proxy": stance_from_formation(current, starting).name,
                     "fatigue": fatigue_level(sum(minutes) / len(minutes), fatigue_thresholds).name,
                     "fatigue_minutes": sum(minutes) / len(minutes),
                     "sub_position_missing": missing_positions[team][t],
                     "final_third_passes_for": passes_for,
                     "final_third_passes_against": passes_against,
                     "field_tilt": tilt,
+                    "formation": current.code if current else None,
+                    "starting_formation": starting.code if starting else None,
+                    "attacking_players": current.attackers if current else None,
+                    "starting_attacking_players": starting.attackers if starting else None,
+                    "formation_missing": int(current is None or starting is None),
+                    "formation_count_source": current.count_source if current else "missing",
                 }
             )
     table = pd.DataFrame(rows, columns=COLUMNS)
@@ -416,10 +433,6 @@ def build_intervals(
         fatigue_level(minutes, fatigue_thresholds).name for minutes in table.fatigue_minutes
     ]
     table.attrs["fatigue_thresholds"] = fatigue_thresholds
-    stance_thresholds = calibrate_stance_thresholds(table, training)
-    table["stance_proxy"] = [
-        stance_from_field_tilt(tilt, stance_thresholds).name for tilt in table.field_tilt
-    ]
     metadata = {
         "source": "StatsBomb Open Data: https://github.com/statsbomb/open-data",
         "matches": matches,
@@ -434,26 +447,20 @@ def build_intervals(
         },
         "stoppage_intervals": {"first_half": 8, "second_half": 17},
         "excluded_periods": [3, 4, 5],
-        "action_labels": "position-line changes and training-calibrated field tilt",
+        "action_labels": "position-line changes and formation changes from own kickoff baseline",
         "substitution_proxy": {
             "multiple_substitutions": "sign of summed signed line changes; zero -> LIKE_FOR_LIKE",
             "missing_position_count": int(table.sub_position_missing.sum()),
             "missing_position_fallback": "neutral line change, counted in sub_position_missing",
         },
-        "stance_calibration": {
-            "method": "training_match_terciles"
-            if stance_thresholds
-            else "neutral_no_training_passes",
-            "thresholds": stance_thresholds,
-            "training_match_ids": training,
-            "split_seed": FATIGUE_SPLIT_SEED,
-            "train_fraction": TRAIN_FRACTION,
-            "training_observations": int(
-                table.loc[table.match_id.isin(training), "field_tilt"].notna().sum()
-            ),
-            "missing_tilt_count": int(table.field_tilt.isna().sum()),
-            "missing_or_cutoff_tie": "BALANCED",
-            "final_third": "completed passes starting at x > 80 (120x80 coordinates)",
+        "stance_proxy": {
+            "method": "formation_attacking_roles_relative_to_own_kickoff",
+            "timing": "interval start, including boundary-time Tactical Shifts; periods 1/2 only",
+            "attacking_roles": "forwards, wingers, attacking midfielders",
+            "missing_formation_rows": int(table.formation_missing.sum()),
+            "missing_formation_fallback": "BALANCED, flagged in formation_missing",
+            "count_sources": table.formation_count_source.value_counts().to_dict(),
+            "field_tilt": "diagnostic only; never used to label stance",
         },
     }
     return table, metadata
