@@ -1,0 +1,307 @@
+"""Offline statistical recovery and complete shared-state TransitionModel checks."""
+
+import json
+import math
+from dataclasses import replace
+
+import numpy as np
+import pytest
+
+from soccer_coach.data.estimation import (
+    fit_poisson,
+    laplace_probabilities,
+    poisson_log_likelihood,
+)
+from soccer_coach.data.transition_model import (
+    FEATURE_NAMES,
+    DataTransitionModel,
+    fatigue_support,
+    features,
+)
+from soccer_coach.mdp.reward import RewardScheme
+from soccer_coach.mdp.spaces import (
+    N_STEPS,
+    Action,
+    Fatigue,
+    Stance,
+    State,
+    SubType,
+    all_states,
+    initial_state,
+    legal_actions,
+)
+from soccer_coach.mdp.toy_model import ToyTransitionModel
+from soccer_coach.solver.value_iteration import evaluate_policy, solve
+
+
+@pytest.fixture(scope="module")
+def model():
+    return DataTransitionModel.load()
+
+
+def test_every_state_and_legal_action_is_a_probability_distribution(model):
+    for state in all_states():
+        for action in legal_actions(state):
+            outcomes = model.outcomes(state, action)
+            assert len(dict(outcomes)) == len(outcomes)
+            assert math.fsum(p for _, p in outcomes) == pytest.approx(1, abs=1e-12)
+            for nxt, probability in outcomes:
+                assert 0 < probability <= 1
+                assert nxt.t == state.t + 1
+                assert nxt.subs_left == state.subs_left - (action.sub is not SubType.NONE)
+                assert -2 <= nxt.score_diff <= 2
+                assert -1 <= nxt.man_adv <= 1
+                assert int(nxt.fatigue) in fatigue_support(
+                    int(state.fatigue), action.sub is not SubType.NONE
+                )
+                assert abs(nxt.fatigue - state.fatigue) <= 1
+
+
+def test_invalid_transition_inputs(model):
+    with pytest.raises(ValueError, match="terminal"):
+        model.outcomes(replace(initial_state(), t=N_STEPS), Action(Stance.BALANCED, SubType.NONE))
+    with pytest.raises(ValueError, match="substitutions left"):
+        model.outcomes(
+            replace(initial_state(), subs_left=0), Action(Stance.BALANCED, SubType.ATTACKING)
+        )
+
+
+def test_reference_features_and_sub_fatigue_reset():
+    state = initial_state()
+    action = Action(Stance.BALANCED, SubType.NONE)
+    assert np.array_equal(features(state, action), [1] + [0] * (len(FEATURE_NAMES) - 1))
+    x = features(replace(state, fatigue=Fatigue.HIGH, t=9), replace(action, sub=SubType.ATTACKING))
+    assert x[FEATURE_NAMES.index("fatigue:MID")] == 1
+    assert x[FEATURE_NAMES.index("fatigue:HIGH")] == 0
+    assert x[FEATURE_NAMES.index("second_half")] == 1
+    assert x[FEATURE_NAMES.index("sub:ATTACKING")] == 1
+
+
+def test_save_load_and_invalid_schema(model, tmp_path):
+    path = tmp_path / "nested/params.json"
+    model.save(path)
+    restored = DataTransitionModel.load(path)
+    for state in (initial_state(), State(17, 2, 1, -1, Fatigue.HIGH)):
+        for action in legal_actions(state):
+            assert restored.goal_rates(state, action) == model.goal_rates(state, action)
+            assert restored.outcomes(state, action) == model.outcomes(state, action)
+    payload = json.loads(path.read_text())
+    payload["feature_names"].reverse()
+    path.write_text(json.dumps(payload))
+    with pytest.raises(ValueError, match="schema"):
+        DataTransitionModel.load(path)
+
+
+def test_reject_nonfinite_or_invalid_parameter_distributions(model):
+    coefficients = model.coef_for.copy()
+    coefficients[0] = np.nan
+    with pytest.raises(ValueError, match="finite"):
+        DataTransitionModel(
+            coefficients, model.coef_against, model.fatigue_probabilities, model.red_probabilities
+        )
+    with pytest.raises(ValueError, match="sum to one"):
+        DataTransitionModel(
+            model.coef_for, model.coef_against, model.fatigue_probabilities, [1, 1, 1]
+        )
+    fatigue = model.fatigue_probabilities.copy()
+    fatigue[0, 0, 0] = [0, 0, 1]
+    with pytest.raises(ValueError, match="one-level"):
+        DataTransitionModel(model.coef_for, model.coef_against, fatigue, model.red_probabilities)
+
+
+def test_committed_model_solves_and_dominates_fixed_baselines(model):
+    from soccer_coach.sim.baselines import BASELINES
+
+    values, policy = solve(model, RewardScheme.LEAGUE, sub_cost=0.02)
+    assert len(policy) == sum(not state.is_terminal for state in all_states())
+    assert 0 <= values[initial_state()] <= 3
+    for baseline in BASELINES.values():
+        fixed = evaluate_policy(model, baseline, RewardScheme.LEAGUE, sub_cost=0.02)
+        assert values[initial_state()] >= fixed[initial_state()] - 1e-10
+
+
+def test_numpy_poisson_recovers_known_count_coefficients():
+    rng = np.random.default_rng(654)
+    x = np.column_stack([np.ones(30000), rng.integers(0, 2, (30000, 3))])
+    true = np.array([-2.0, 0.35, -0.3, 0.2])
+    y = rng.poisson(np.exp(x @ true))
+    fitted = fit_poisson(x, y, l2=0)
+    # Sampling noise is judged against the fitted Fisher information, rather
+    # than requiring a lucky fixed-seed count sample to equal its expectation.
+    information = x.T @ (np.exp(x @ fitted)[:, None] * x)
+    standard_errors = np.sqrt(np.diag(np.linalg.inv(information)))
+    assert (np.abs(fitted - true) < 3.5 * standard_errors).all()
+    assert np.max(np.abs(x.T @ (np.exp(x @ fitted) - y))) < 1e-4
+
+
+def test_poisson_fractional_intercept_and_regularization():
+    x = np.column_stack([np.ones(1000), np.tile([0, 1], 500)])
+    y = np.where(x[:, 1] == 1, 0.2, 0.05)
+    unpenalized = fit_poisson(x, y, l2=0)
+    regularized = fit_poisson(x, y, l2=100)
+    assert math.exp(unpenalized[1]) == pytest.approx(4)
+    assert 0 < regularized[1] < unpenalized[1]
+    assert np.exp(x @ regularized).mean() == pytest.approx(y.mean())
+    assert np.exp(fit_poisson(x, np.zeros(len(x)))[0]) == pytest.approx(1e-12)
+    assert poisson_log_likelihood(np.array([0, 1, 2]), np.ones(3)) == pytest.approx(
+        (-3 - math.log(2)) / 3
+    )
+
+
+@pytest.mark.parametrize("target", [[-1, 0], [np.nan, 1], [np.inf, 0]])
+def test_bad_poisson_targets(target):
+    with pytest.raises(ValueError, match="nonnegative"):
+        fit_poisson(np.ones((2, 1)), np.array(target))
+
+
+def test_laplace_smoothing_and_unsmoothed_counts():
+    assert laplace_probabilities(np.array([10, 0, 0]), 1) == pytest.approx(
+        [11 / 13, 1 / 13, 1 / 13]
+    )
+    assert laplace_probabilities(np.array([3, 1, 0]), 0) == pytest.approx([0.75, 0.25, 0])
+    assert laplace_probabilities(np.zeros(3), 0) == pytest.approx([1 / 3] * 3)
+    with pytest.raises(ValueError, match="smoothing"):
+        laplace_probabilities(np.zeros(3), -1)
+
+
+@pytest.fixture(scope="module")
+def synthetic_table():
+    pd = pytest.importorskip("pandas")
+    rng = np.random.default_rng(21)
+    toy = ToyTransitionModel()
+    rows = []
+    # Independent factorial observations deliberately cover sparse tactical and
+    # manpower cells. They test the regression, not a causal coaching policy.
+    for i in range(10800):
+        t = (i // 2) % 18
+        state = State(
+            t, int(rng.integers(-2, 3)), 5, int(rng.integers(-1, 2)), Fatigue(int(rng.integers(3)))
+        )
+        action = Action(Stance(int(rng.integers(3))), SubType(int(rng.integers(4))))
+        rates = toy.goal_rates(state, action)
+        goals = rng.poisson(rates)
+        xg = rng.gamma(8, np.array(rates) / 8)
+        rows.append(
+            dict(
+                match_id=i // 36,
+                team="A" if i % 2 == 0 else "B",
+                t=t,
+                score_diff=state.score_diff,
+                subs_left=state.subs_left,
+                man_adv=state.man_adv,
+                fatigue=state.fatigue.name,
+                stance_proxy=action.stance.name,
+                sub_type=action.sub.name,
+                xg_for=xg[0],
+                xg_against=xg[1],
+                goals_for=goals[0],
+                goals_against=goals[1],
+                red_cards_for=0,
+                red_cards_against=0,
+            )
+        )
+    return pd.DataFrame(rows)
+
+
+def test_toy_goal_rate_multipliers_recovered_from_synthetic_xg(synthetic_table):
+    from soccer_coach.data.fit import fit_model
+
+    fitted = fit_model(synthetic_table, l2=0.01)
+    for name, for_expected, against_expected in (
+        ("stance:ATTACKING", 1.35, 1.55),
+        ("stance:DEFENSIVE", 0.55, 0.75),
+        ("sub:ATTACKING", 1.1, 1.15),
+        ("man:1", 1.35, 0.7),
+        ("fatigue:HIGH", 0.78, 1.25),
+        ("score:2", 1.0, 1.24),
+    ):
+        index = FEATURE_NAMES.index(name)
+        assert math.exp(fitted.coef_for[index]) == pytest.approx(for_expected, rel=0.06)
+        assert math.exp(fitted.coef_against[index]) == pytest.approx(against_expected, rel=0.06)
+    # Calibration changes only intercepts and preserves each training goal mean.
+    from soccer_coach.data.fit import predict_rates
+
+    assert predict_rates(fitted, synthetic_table).mean(axis=0) == pytest.approx(
+        synthetic_table[["goals_for", "goals_against"]].mean().to_numpy(), rel=1e-7
+    )
+
+
+def test_match_split_and_selection_never_look_at_test(synthetic_table):
+    from soccer_coach.data.fit import split_matches, train_pipeline
+    from soccer_coach.data.statsbomb import fatigue_training_matches
+
+    table = synthetic_table.iloc[:720].copy()  # 20 whole matches
+    split = split_matches(table)
+    assert split["train"] == fatigue_training_matches(table.match_id.tolist())
+    assert [len(split[name]) for name in ("train", "held_out", "test")] == [14, 3, 3]
+    assert split == split_matches(table.sample(frac=1, random_state=3))
+    assert not set(split["train"]) & (set(split["held_out"]) | set(split["test"]))
+    assert not set(split["held_out"]) & set(split["test"])
+    table["fatigue_minutes"] = table.t * 5.0
+    fitted, report = train_pipeline(table, l2_grid=(1.0, 10.0), k_grid=(0.1, 1.0))
+    changed = table.copy()
+    test = changed.match_id.isin(split["test"])
+    changed.loc[test, ["xg_for", "xg_against", "goals_for", "goals_against"]] = 100
+    changed.loc[test, "fatigue_minutes"] = 1000
+    again, changed_report = train_pipeline(changed, l2_grid=(1.0, 10.0), k_grid=(0.1, 1.0))
+    assert np.array_equal(fitted.coef_for, again.coef_for)
+    assert np.array_equal(fitted.coef_against, again.coef_against)
+    assert np.array_equal(fitted.fatigue_probabilities, again.fatigue_probabilities)
+    assert report["selected"] == changed_report["selected"]
+    assert report["test_goal_ll"] != changed_report["test_goal_ll"]
+
+
+def test_frequency_pairing_projection_and_clipped_reds(synthetic_table):
+    from soccer_coach.data.fit import fit_frequencies, red_observations
+
+    table = synthetic_table.iloc[:4].copy()
+    # Each team has exactly one adjacent snapshot, even though input is shuffled.
+    table["fatigue"] = ["LOW", "LOW", "HIGH", "HIGH"]
+    table["sub_type"] = "NONE"
+    table["man_adv"] = 1  # clipped state does not erase another opponent dismissal
+    table.loc[table.index[0], "red_cards_against"] = 1
+    assert red_observations(table).tolist() == [2, 0, 0, 0]
+    probabilities, reds, counts = fit_frequencies(table.sample(frac=1), 0)
+    assert counts == {"fatigue_pairs": 2, "projected_fatigue_pairs": 2}
+    assert probabilities[0, 0, 0].tolist() == [0, 1, 0]
+    assert reds == pytest.approx([0.75, 0, 0.25])
+    smoothed, reds, _ = fit_frequencies(table, 1)
+    assert (reds > 0).all()
+    for f in range(3):
+        for half in range(2):
+            for sub in range(2):
+                for nxt in fatigue_support(f, bool(sub)):
+                    assert smoothed[f, half, sub, nxt] > 0
+    gapped = table.copy()
+    gapped.loc[gapped.t == 1, "t"] = 3
+    _, _, counts = fit_frequencies(gapped, 1)
+    assert counts["fatigue_pairs"] == 0
+
+
+def test_reject_stale_or_duplicated_tables(synthetic_table):
+    from soccer_coach.data.fit import validate_intervals
+
+    with pytest.raises(ValueError, match="rebuild"):
+        validate_intervals(synthetic_table.drop(columns="red_cards_for"))
+    table = synthetic_table.iloc[:2].copy()
+    table.iloc[1] = table.iloc[0]
+    with pytest.raises(ValueError, match="duplicate"):
+        validate_intervals(table)
+
+
+def test_fit_cli_writes_params_and_report_offline(synthetic_table, tmp_path, monkeypatch, capsys):
+    from soccer_coach.data import fit
+
+    table = synthetic_table.iloc[:720]
+    source = tmp_path / "intervals.csv"
+    table.to_csv(source, index=False)
+    # Full solver integration is covered above; CLI focuses on orchestration/I/O.
+    monkeypatch.setattr(fit, "policy_values", lambda model: {"optimal": 1.5})
+    output = tmp_path / "fitted/params.json"
+    fit.main(["--input", str(source), "--output", str(output)])
+    restored = DataTransitionModel.load(output)
+    assert restored.metadata["policy_values"]["optimal"] == 1.5
+    text = output.with_name("REPORT.md").read_text()
+    assert "Mean goal log-likelihood" in text
+    assert "Conditional association" in text
+    assert "Saved parameters" in capsys.readouterr().out

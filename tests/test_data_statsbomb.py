@@ -92,6 +92,9 @@ def test_intervals_start_before_events_and_mirror_opponents(events):
     assert home.loc[3, "sub_type"] == "NONE"
     for ours, theirs in (("goals_for", "goals_against"), ("xg_for", "xg_against")):
         assert home[ours].tolist() == away[theirs].tolist()
+    assert home.red_cards_for.sum() == 1
+    assert home.loc[3, "red_cards_for"] == 1  # duplicate reporting remains one dismissal
+    assert home.red_cards_for.tolist() == away.red_cards_against.tolist()
     assert (home.score_diff == -away.score_diff).all()
     assert frame.attrs["substitution_limit"] == 3
 
@@ -197,6 +200,24 @@ def test_second_yellow_but_not_yellow_changes_manpower(events):
     home = table(fixture).query("team == 'Home'").set_index("t")
     assert home.loc[1, "man_adv"] == 0
     assert home.loc[2, "man_adv"] == -1
+
+
+def test_raw_red_counts_include_final_interval_and_clipped_advantage_but_ignore_bench(events):
+    fixture = events[:2] + [
+        event(
+            "Bad Behaviour",
+            minute,
+            "Away",
+            player={"id": player},
+            bad_behaviour={"card": {"name": "Red Card"}},
+        )
+        for minute, player in ((2, 101), (8, 102), (92, 103), (93, 999))
+    ]
+    home = table(fixture).query("team == 'Home'").set_index("t")
+    assert home.loc[2, "man_adv"] == 1
+    assert home.loc[1, "red_cards_against"] == 1  # second opponent red survives clipping
+    assert home.loc[17, "red_cards_against"] == 1  # player 999 is on the bench
+    assert home.red_cards_against.sum() == 3
 
 
 def test_missing_lineup_and_invalid_limit_fail_explicitly(events):

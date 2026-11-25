@@ -6,7 +6,7 @@ One row per (match_id, team, t), 18 rows per team, with columns:
     sub_type, stance_proxy, fatigue, fatigue_minutes, sub_position_missing,
     final_third_passes_for, final_third_passes_against, field_tilt,
     formation, starting_formation, attacking_players, starting_attacking_players,
-    formation_missing, formation_count_source
+    formation_missing, formation_count_source, red_cards_for, red_cards_against
 
 The state counts and fatigue describe the instant BEFORE the interval.
 Goals/xG describe its events. Periods 3+ (extra time/shootouts) are excluded;
@@ -92,6 +92,8 @@ COLUMNS = [
     "starting_attacking_players",
     "formation_missing",
     "formation_count_source",
+    "red_cards_for",
+    "red_cards_against",
 ]
 
 
@@ -255,6 +257,8 @@ def events_to_intervals(
     Own Goal Against is authoritative when both own-goal perspectives exist;
     an unpaired Own Goal For is also counted. Neither invents an xG value.
     Dismissals are deduplicated by player; yellow cards do not change manpower.
+    Red-card counts retain actual on-field dismissals, including t=17, even
+    when the state man_adv is clipped. Bench cards do not enter these counts.
     """
     Competition(0, 0, substitution_limit)
     fatigue_level(0, fatigue_thresholds)
@@ -262,6 +266,8 @@ def events_to_intervals(
         raise ValueError("exactly two distinct team names are required")
     ordered = sorted((e for e in events if e.get("period") in (1, 2)), key=_clock)
     active = {team: _lineup(ordered, team) for team in teams}
+    card_active = {team: set(players) for team, players in active.items()}
+    red_cards = {team: [0] * N_STEPS for team in teams}
     starting_formations, formations = interval_formations(ordered, teams)
     goals = {team: [0] * N_STEPS for team in teams}
     xg = {team: [0.0] * N_STEPS for team in teams}
@@ -301,6 +307,12 @@ def events_to_intervals(
             change, missing = changes[i]
             line_changes[team][t].append(change)
             missing_positions[team][t] += int(missing)
+            card_active[team].discard(event["player"]["id"])
+            card_active[team].add(event["substitution"]["replacement"]["id"])
+        player = event.get("player", {}).get("id")
+        if _red(event) and player in card_active[team]:
+            red_cards[team][t] += 1
+            card_active[team].remove(player)
         if completed_final_third_pass(event):
             final_third_passes[team][t] += 1
 
@@ -376,6 +388,8 @@ def events_to_intervals(
                     "starting_attacking_players": starting.attackers if starting else None,
                     "formation_missing": int(current is None or starting is None),
                     "formation_count_source": current.count_source if current else "missing",
+                    "red_cards_for": red_cards[team][t],
+                    "red_cards_against": red_cards[other][t],
                 }
             )
     table = pd.DataFrame(rows, columns=COLUMNS)
