@@ -3,19 +3,21 @@
 One row per (match_id, team, t), 18 rows per team, with columns:
     match_id, team, t, score_diff, subs_left, man_adv,
     xg_for, xg_against, goals_for, goals_against,
-    sub_type, stance_proxy, fatigue
+    sub_type, stance_proxy, fatigue, fatigue_minutes
 
 The state counts and fatigue describe the instant BEFORE the interval.
 Goals/xG describe its events. Periods 3+ (extra time/shootouts) are excluded;
-regular-time stoppage events are assigned to t=17 as requested by the project.
-State snapshots still follow period order: first-half stoppage affects t=9.
-Consequently t=17's first-half stoppage outcomes must not be interpreted as
-causing the t=8 -> t=9 transition. This is a limitation of the requested binning.
+first-half stoppage events belong to t=8 and second-half stoppage to t=17.
+Period order distinguishes first-half stoppage from second-half events at the
+same nominal minute, keeping outcomes aligned with the next state snapshot.
 
 Fatigue is the mean regulation minutes played by the active outfield players
-(normally ten; fewer after dismissals). LOW < 40, MID < 70, otherwise HIGH.
-These proxy thresholds are hyperparameters, NOT measured physiological fatigue;
-later tuning must use held-out matches only (ML p.33). Goalkeepers are excluded.
+(normally ten; fewer after dismissals), retained as diagnostic fatigue_minutes.
+The dataset builder uses its training-match terciles as LOW/MID/HIGH cutoffs;
+held-out/test observations do not enter that calculation (ML p.33). These are
+relative workload labels, NOT measured physiological fatigue. Standalone event
+conversion defaults to 40/70 minutes; explicit cutoffs bypass calibration.
+Goalkeepers are excluded. Any later predictive tuning belongs on held-out data.
 Missing Starting XI is an error rather than silently inventing fatigue.
 
 sub_type=LIKE_FOR_LIKE for any substitution and stance_proxy=BALANCED are
@@ -40,11 +42,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pandas as pd
 
 from soccer_coach.mdp.spaces import MAX_SUBS, N_STEPS, Fatigue, clip_score_diff
 
 FATIGUE_THRESHOLDS = (40.0, 70.0)
+FATIGUE_SPLIT_SEED = 42
+TRAIN_FRACTION = 0.7
 COLUMNS = [
     "match_id",
     "team",
@@ -59,6 +64,7 @@ COLUMNS = [
     "sub_type",
     "stance_proxy",
     "fatigue",
+    "fatigue_minutes",
 ]
 
 
@@ -145,9 +151,8 @@ def _clock(event: Mapping[str, Any]) -> tuple[int, float, int]:
 
 def _bin(event: Mapping[str, Any]) -> int:
     minute = _minute(event)
-    if (event["period"] == 1 and minute >= 45) or minute >= 90:
-        return N_STEPS - 1
-    return min(N_STEPS - 1, int(minute // 5))
+    last = N_STEPS // 2 - 1 if event["period"] == 1 else N_STEPS - 1
+    return min(last, int(minute // 5))
 
 
 def _red(event: Mapping[str, Any]) -> bool:
@@ -169,6 +174,32 @@ def fatigue_level(
         if mean_minutes < low
         else (Fatigue.MID if mean_minutes < high else Fatigue.HIGH)
     )
+
+
+def fatigue_training_matches(match_ids: Sequence[int]) -> list[int]:
+    """Choose whole training matches, independent of observations (ML p.33).
+
+    Later train/held-out/test splitting must preserve this training membership.
+    The remaining matches are reserved for held-out/test; no labels are inspected.
+    """
+    ids = sorted(set(match_ids))
+    if not ids:
+        return []
+    shuffled = np.random.default_rng(FATIGUE_SPLIT_SEED).permutation(ids)
+    return sorted(int(match) for match in shuffled[: max(1, int(TRAIN_FRACTION * len(ids)))])
+
+
+def calibrate_fatigue_thresholds(
+    table: pd.DataFrame, training_match_ids: Sequence[int]
+) -> tuple[float, float]:
+    """Fit workload terciles using ONLY training matches (ML p.33)."""
+    minutes = table.loc[table.match_id.isin(training_match_ids), "fatigue_minutes"]
+    if minutes.empty:
+        raise ValueError("fatigue calibration requires training observations")
+    low, high = (float(value) for value in minutes.quantile([1 / 3, 2 / 3]))
+    if not np.isfinite([low, high]).all() or not 0 < low < high:
+        raise ValueError("training fatigue terciles must be finite and satisfy 0 < low < high")
+    return low, high
 
 
 def _lineup(events: Sequence[dict[str, Any]], team: str) -> dict[int, tuple[float, bool]]:
@@ -288,6 +319,7 @@ def events_to_intervals(
                     "sub_type": "LIKE_FOR_LIKE" if substitutions[team][t] else "NONE",
                     "stance_proxy": "BALANCED",
                     "fatigue": fatigue_level(sum(minutes) / len(minutes), fatigue_thresholds).name,
+                    "fatigue_minutes": sum(minutes) / len(minutes),
                 }
             )
     table = pd.DataFrame(rows, columns=COLUMNS)
@@ -303,7 +335,7 @@ def build_intervals(
     cache: StatsBombCache,
     competitions: Sequence[Competition] = DEFAULT_COMPETITIONS,
     *,
-    fatigue_thresholds: tuple[float, float] = FATIGUE_THRESHOLDS,
+    fatigue_thresholds: tuple[float, float] | None = None,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Retain per-match competition and rule metadata for later estimation."""
     available = {(c["competition_id"], c["season_id"]): c for c in cache.competitions()}
@@ -324,7 +356,7 @@ def build_intervals(
                     match_id=match_id,
                     teams=teams,
                     substitution_limit=competition.substitution_limit,
-                    fatigue_thresholds=fatigue_thresholds,
+                    fatigue_thresholds=fatigue_thresholds or FATIGUE_THRESHOLDS,
                 )
             )
             seen.add(match_id)
@@ -337,13 +369,26 @@ def build_intervals(
                 }
             )
     table = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=COLUMNS)
+    training = fatigue_training_matches(list(seen)) if fatigue_thresholds is None else []
+    if fatigue_thresholds is None:
+        fatigue_thresholds = calibrate_fatigue_thresholds(table, training)
+    table["fatigue"] = [
+        fatigue_level(minutes, fatigue_thresholds).name for minutes in table.fatigue_minutes
+    ]
+    table.attrs["fatigue_thresholds"] = fatigue_thresholds
     metadata = {
         "source": "StatsBomb Open Data: https://github.com/statsbomb/open-data",
         "matches": matches,
         "match_count": len(matches),
         "interval_count": len(table),
         "fatigue_thresholds_minutes": fatigue_thresholds,
-        "stoppage_interval": 17,
+        "fatigue_calibration": {
+            "method": "training_match_terciles" if training else "explicit_thresholds",
+            "training_match_ids": training,
+            "split_seed": FATIGUE_SPLIT_SEED,
+            "train_fraction": TRAIN_FRACTION,
+        },
+        "stoppage_intervals": {"first_half": 8, "second_half": 17},
         "excluded_periods": [3, 4, 5],
         "action_labels": "placeholders pending issue #5",
     }
@@ -366,12 +411,17 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--raw-dir", type=Path, default=Path("data/raw"))
     parser.add_argument("--output", type=Path, default=Path("data/processed/intervals.csv"))
     parser.add_argument("--competition", type=_competition_argument, action="append", default=[])
-    parser.add_argument("--fatigue-thresholds", nargs=2, type=float, default=FATIGUE_THRESHOLDS)
+    parser.add_argument(
+        "--fatigue-thresholds",
+        nargs=2,
+        type=float,
+        help="explicit LOW/MID boundaries in minutes (default: training-match terciles)",
+    )
     args = parser.parse_args(argv)
     table, metadata = build_intervals(
         StatsBombCache(args.raw_dir),
         (*DEFAULT_COMPETITIONS, *args.competition),
-        fatigue_thresholds=tuple(args.fatigue_thresholds),
+        fatigue_thresholds=tuple(args.fatigue_thresholds) if args.fatigue_thresholds else None,
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     table.to_csv(args.output, index=False)

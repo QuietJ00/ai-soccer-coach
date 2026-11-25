@@ -13,11 +13,13 @@ from soccer_coach.data.statsbomb import (  # noqa: E402 -- optional data extra c
     Competition,
     StatsBombCache,
     build_intervals,
+    calibrate_fatigue_thresholds,
     events_to_intervals,
     fatigue_level,
+    fatigue_training_matches,
     main,
 )
-from soccer_coach.mdp.spaces import Fatigue  # noqa: E402
+from soccer_coach.mdp.spaces import Fatigue, clip_score_diff  # noqa: E402
 
 
 def event(kind, minute, team="Home", period=None, **fields):
@@ -99,11 +101,59 @@ def test_own_goals_stoppage_and_excluded_extra_time(events):
     assert home.goals_for.sum() == 3  # ordinary, own, first-half stoppage
     assert home.goals_against.sum() == 2
     assert home.xg_for.sum() == pytest.approx(0.4)
-    assert home.loc[17, "goals_for"] == 1
+    assert home.loc[8, "goals_for"] == 1
+    assert home.loc[17, "goals_for"] == 0
     assert home.loc[17, "goals_against"] == 1
     assert home.loc[8, "score_diff"] == 1
     assert home.loc[9, "score_diff"] == 2  # period 1 stoppage precedes period 2
     assert home.loc[17, "score_diff"] == 2  # second-half stoppage is still in future
+
+
+def test_first_half_stoppage_sub_and_goal_precede_same_minute_second_half_events(events):
+    fixture = events[:2] + [
+        event(
+            "Substitution", 46, period=1, player={"id": 1}, substitution={"replacement": {"id": 11}}
+        ),
+        event("Shot", 46, period=1, shot={"statsbomb_xg": 0.1, "outcome": {"name": "Goal"}}),
+        event(
+            "Shot", 46, "Away", period=2, shot={"statsbomb_xg": 0.2, "outcome": {"name": "Goal"}}
+        ),
+    ]
+    home = table(fixture).query("team == 'Home'").set_index("t")
+    assert home.loc[8, "sub_type"] == "LIKE_FOR_LIKE"
+    assert home.loc[17, "sub_type"] == "NONE"
+    assert home.loc[8, "goals_for"] == 1
+    assert home.loc[9, "goals_against"] == 1
+    assert home.loc[8, "xg_for"] == pytest.approx(0.1)
+    assert home.loc[9, "xg_against"] == pytest.approx(0.2)
+    assert home.loc[8, "subs_left"] == 5
+    assert home.loc[9, "subs_left"] == 4
+    assert home.loc[9, "score_diff"] == 1
+    assert home.loc[10, "score_diff"] == 0
+
+
+@pytest.mark.parametrize("clipped", [False, True])
+def test_interval_goals_consistent_with_next_score_except_lost_clipping_information(
+    events, clipped
+):
+    fixture = events
+    if clipped:
+        fixture = events[:2] + [event("Own Goal For", minute) for minute in (1, 2, 3, 4)]
+        fixture += [event("Own Goal For", minute, "Away") for minute in (6, 11, 16)]
+    skipped = 0
+    for _, group in table(fixture).groupby(["match_id", "team"]):
+        rows = list(group.sort_values("t").itertuples())
+        true_diff = 0
+        for row, nxt in zip(rows, rows[1:], strict=False):
+            assert row.score_diff == clip_score_diff(true_diff)
+            delta = row.goals_for - row.goals_against
+            if abs(true_diff) <= 2:
+                assert clip_score_diff(row.score_diff + delta) == nxt.score_diff
+            else:
+                skipped += 1
+            true_diff += delta
+            assert nxt.score_diff == clip_score_diff(true_diff)
+    assert (skipped > 0) == clipped
 
 
 def test_unpaired_own_goal_for_and_score_clipping(events):
@@ -210,6 +260,9 @@ def test_build_cache_replays_offline_and_saves_metadata(tmp_path, events):
     assert metadata["match_count"] == 1  # repeated competition does not duplicate matches
     assert metadata["interval_count"] == 36
     assert metadata["matches"][0]["substitution_limit"] == 3
+    assert metadata["stoppage_intervals"] == {"first_half": 8, "second_half": 17}
+    assert metadata["fatigue_calibration"]["training_match_ids"] == [42]
+    assert tuple(metadata["fatigue_thresholds_minutes"]) == first.attrs["fatigue_thresholds"]
     assert len(json.loads((tmp_path / "events/42.json").read_text())) == len(events)
 
     class NoNetwork:
@@ -219,6 +272,39 @@ def test_build_cache_replays_offline_and_saves_metadata(tmp_path, events):
     second, second_metadata = build_intervals(StatsBombCache(tmp_path, NoNetwork()), (competition,))
     pd.testing.assert_frame_equal(first, second)
     assert second_metadata == metadata
+
+
+def test_training_fatigue_terciles_ignore_other_matches():
+    frame = pd.DataFrame(
+        {
+            "match_id": [1] * 4 + [2] * 4,
+            "fatigue_minutes": [0, 20, 40, 60] + [1000] * 4,
+        }
+    )
+    assert calibrate_fatigue_thresholds(frame, [1]) == pytest.approx((20, 40))
+    frame.loc[frame.match_id == 2, "fatigue_minutes"] = -1000
+    assert calibrate_fatigue_thresholds(frame, [1]) == pytest.approx((20, 40))
+    with pytest.raises(ValueError, match="training observations"):
+        calibrate_fatigue_thresholds(frame, [3])
+
+
+def test_fatigue_training_split_is_reproducible_and_uses_whole_matches():
+    ids = list(range(10))
+    training = fatigue_training_matches(ids)
+    assert len(training) == 7
+    assert training == fatigue_training_matches(ids[::-1] + ids)
+    assert set(training) < set(ids)
+
+
+def test_explicit_fatigue_thresholds_bypass_calibration(tmp_path, events):
+    frame, metadata = build_intervals(
+        StatsBombCache(tmp_path, fake_client(events)),
+        (Competition(43, 3, 3),),
+        fatigue_thresholds=(40, 70),
+    )
+    assert metadata["fatigue_calibration"]["method"] == "explicit_thresholds"
+    assert metadata["fatigue_calibration"]["training_match_ids"] == []
+    assert list(frame.fatigue) == list(table(events, substitution_limit=3).fatigue)
 
 
 def test_cli_writes_csv_and_metadata_without_network(tmp_path, events, monkeypatch, capsys):
