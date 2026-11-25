@@ -1,0 +1,734 @@
+#!/usr/bin/env python3
+"""Semi-automatic multi-agent orchestrator.
+
+For each open, unclaimed GitHub issue labelled ``agent:<name>``:
+
+    claim issue (scripts/start_task.sh)
+      -> run the agent headless in its worktree (codex exec / claude -p)
+      -> gate: area check + ruff + pytest   (retry with the failure log, --max-fix times)
+      -> push + open PR
+      -> a second agent reviews the diff    (send back for fixes, --max-review times)
+      -> STOP. Merging is always left to the human (AGENTS.md).
+
+Usage (from any checkout of the repo):
+
+    scripts/orchestrate.py --dry-run                 # show what would run, touch nothing
+    scripts/orchestrate.py                           # claude + codex, one issue each
+    scripts/orchestrate.py --agents codex --issue 6  # a single issue
+    scripts/orchestrate.py --agents antigravity --runner antigravity=claude
+
+Only the Python standard library is used, so no pyproject.toml change is needed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import fnmatch
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+AGENTS = ("claude", "codex", "antigravity")
+RUNNERS = ("claude", "codex", "none")
+
+# Shared contract (AGENTS.md): only a human-approved, dedicated PR may touch these.
+CONTRACT = (
+    "src/soccer_coach/mdp/spaces.py",
+    "src/soccer_coach/mdp/transition.py",
+    "docs/MDP_SPEC.md",
+    "docs/DECISIONS.md",
+    "pyproject.toml",
+)
+
+# Paths each agent may change (fnmatch patterns; "*" also matches "/").
+ALLOWED: dict[str, tuple[str, ...]] = {
+    "claude": (
+        "src/soccer_coach/mdp/*",
+        "src/soccer_coach/solver/*",
+        "src/soccer_coach/sim/*",
+        "tests/test_*.py",
+    ),
+    "codex": ("src/soccer_coach/data/*", "tests/test_data*.py"),
+    "antigravity": (
+        "src/soccer_coach/viz/*",
+        "notebooks/*",
+        "docs/presentation/*",
+        "tests/test_viz*.py",
+    ),
+}
+# Carve-outs from an agent's broad patterns that belong to someone else.
+DENIED: dict[str, tuple[str, ...]] = {
+    "claude": ("tests/test_data*", "tests/test_viz*", "tests/test_spaces*"),
+    "codex": (),
+    "antigravity": (),
+}
+
+DEFAULT_RUNNER = {"claude": "claude", "codex": "codex", "antigravity": "none"}
+# Reviewer defaults to a different model family than the author.
+DEFAULT_REVIEWER = {"claude": "codex", "codex": "claude", "antigravity": "codex"}
+
+GATE_STEPS: tuple[tuple[str, ...], ...] = (
+    (".venv/bin/ruff", "check", "."),
+    (".venv/bin/ruff", "format", "--check", "."),
+    (".venv/bin/pytest", "-q"),
+)
+GATE_TEXT = ".venv/bin/ruff check . && .venv/bin/ruff format --check . && .venv/bin/pytest -q"
+
+MAX_DIFF_CHARS = 150_000
+TAIL_LINES = 80
+
+_print_lock = threading.Lock()
+
+
+# --------------------------------------------------------------------------- pure helpers
+
+
+def strip_area_tag(title: str) -> str:
+    """'[data] Estimate goal rates' -> 'Estimate goal rates'."""
+    return re.sub(r"^\s*\[[^\]]*\]\s*", "", title)
+
+
+def slugify(title: str, max_words: int = 4) -> str:
+    """'[data] Estimate goal rates (Poisson…)' -> 'estimate-goal-rates-poisson'."""
+    words = re.findall(r"[a-z0-9]+", strip_area_tag(title).lower())
+    return "-".join(words[:max_words]) or "task"
+
+
+def area_violations(agent: str, changed: Sequence[str]) -> list[str]:
+    """Return a human-readable reason for every changed path the agent may not touch."""
+    problems: list[str] = []
+    for path in changed:
+        if path in CONTRACT:
+            problems.append(f"{path}: 공유 계약 파일 (사람 승인 + 별도 PR 필요)")
+        elif any(fnmatch.fnmatch(path, p) for p in DENIED[agent]) or not any(
+            fnmatch.fnmatch(path, p) for p in ALLOWED[agent]
+        ):
+            problems.append(f"{path}: {agent} 담당 영역 밖")
+    return problems
+
+
+def parse_marker(text: str, marker: str) -> str | None:
+    """Last value of a `MARKER: value` line, tolerating markdown bold/backticks."""
+    pattern = rf"^[\s>*`_-]*{marker}\s*[:：]\s*[*`_]*\s*(.+?)\s*[*`_]*\s*$"
+    found = re.findall(pattern, text, flags=re.MULTILINE)
+    return found[-1] if found else None
+
+
+def parse_verdict(text: str) -> str | None:
+    value = parse_marker(text, "VERDICT")
+    if value is None:
+        return None
+    value = value.upper()
+    if value.startswith("APPROVE"):
+        return "APPROVE"
+    if value.startswith("CHANGES"):
+        return "CHANGES"
+    return None
+
+
+_DEPENDS = re.compile(r"(?:depends on|blocked by|선행)\s*[:：]?\s*((?:#\d+[\s,]*)+)", re.I)
+
+
+def dependencies(body: str | None) -> set[int]:
+    """Issue numbers named in 'Depends on #5', 'Blocked by #4, #5' or '선행: #5' lines."""
+    deps: set[int] = set()
+    for group in _DEPENDS.findall(body or ""):
+        deps.update(int(n) for n in re.findall(r"#(\d+)", group))
+    return deps
+
+
+def eligible_issues(
+    issues: Sequence[dict], only: Sequence[int] = (), open_numbers: set[int] | None = None
+) -> list[dict]:
+    """Open issues not yet claimed (AGENTS.md: never touch `status:in-progress`)
+    whose declared dependencies are all closed."""
+    open_numbers = open_numbers or set()
+    picked = []
+    for issue in sorted(issues, key=lambda i: i["number"]):
+        labels = {lab["name"] for lab in issue.get("labels", [])}
+        if "status:in-progress" in labels:
+            continue
+        if only and issue["number"] not in only:
+            continue
+        if dependencies(issue.get("body")) & open_numbers:
+            continue
+        picked.append(issue)
+    return picked
+
+
+def tail(text: str, n: int = TAIL_LINES) -> str:
+    lines = text.rstrip().splitlines()
+    return "\n".join(lines[-n:])
+
+
+def parse_assignments(values: Sequence[str], defaults: dict[str, str]) -> dict[str, str]:
+    """['antigravity=claude'] -> defaults updated, validated."""
+    out = dict(defaults)
+    for item in values:
+        agent, sep, runner = item.partition("=")
+        if not sep or agent not in AGENTS or runner not in RUNNERS:
+            raise SystemExit(f"잘못된 지정: {item!r} (형식 AGENT=RUNNER, RUNNER는 {RUNNERS})")
+        out[agent] = runner
+    return out
+
+
+# --------------------------------------------------------------------------- prompts
+
+
+def author_prompt(
+    agent: str, issue: dict, branch: str, guide: str, feedback: str | None = None
+) -> str:
+    allowed = ", ".join(ALLOWED[agent])
+    parts = [
+        f"너는 이 저장소의 **{agent}** 에이전트다.",
+        "사람 없이 자동 실행 중이라 질문해도 답할 사람이 없다.",
+        "먼저 AGENTS.md를 읽고 따른다.",
+        "판단이 필요하면 보수적으로 정하고 결정 이유를 커밋 메시지에 남긴다.",
+        "",
+        f"## 이번 작업: GitHub 이슈 #{issue['number']} {issue['title']}",
+        issue.get("body") or "(본문 없음)",
+        "",
+        "## 오케스트레이터 규칙 (AGENTS.md보다 우선하는 부분)",
+        f"- 브랜치 `{branch}`가 이미 체크아웃되어 있다. 브랜치를 바꾸거나 새로 만들지 마라.",
+        "- push, PR 생성, 이슈 라벨·코멘트는 오케스트레이터가 한다.",
+        "  `git push`와 `gh` 명령은 쓰지 마라.",
+        f"- 수정 가능한 경로: {allowed}",
+        f"- 공유 계약 파일은 절대 수정하지 마라: {', '.join(CONTRACT)}",
+        f"- 끝내기 전에 완료 기준을 통과시켜라: `{GATE_TEXT}`",
+        f"- 의미 있는 단위로 커밋하라. 커밋 메시지는 `[{agent}] <무엇을 왜>`.",
+        "- 사람의 결정 없이는 진행할 수 없으면 마지막 줄에 `BLOCKED: <이유>`만 쓰고 멈춰라.",
+        "- 다 끝나면 마지막 줄에 `SUMMARY: <무엇을 했는지 한두 문장>`을 써라.",
+    ]
+    if guide:
+        parts += [
+            "",
+            "## 참고 지침 (사람이 쓴 작업 프롬프트)",
+            "이 지침의 브랜치 생성·push·PR 단계는 무시하고 위 오케스트레이터 규칙을 따른다.",
+            "",
+            guide,
+        ]
+    if feedback:
+        parts += [
+            "",
+            "## 이전 시도에 대한 피드백 — 이것부터 고쳐라",
+            "이미 커밋된 작업은 브랜치에 남아 있다. 처음부터 다시 하지 말고 아래 문제만 고쳐라.",
+            "",
+            feedback,
+        ]
+    return "\n".join(parts)
+
+
+def review_prompt(agent: str, issue: dict, diff: str) -> str:
+    if len(diff) > MAX_DIFF_CHARS:
+        diff = diff[:MAX_DIFF_CHARS] + "\n... (diff 잘림)"
+    return "\n".join(
+        [
+            "너는 이 저장소의 코드 리뷰어다.",
+            f"**{agent}** 에이전트가 이슈 #{issue['number']}를 위해 만든 변경을 리뷰한다.",
+            "파일은 수정하지 마라 (읽기 전용). AGENTS.md와 docs/MDP_SPEC.md를 참고해도 된다.",
+            "",
+            f"## 이슈 #{issue['number']} {issue['title']}",
+            issue.get("body") or "(본문 없음)",
+            "",
+            "## 지적할 것 (이것만)",
+            "- 버그, 잘못된 계산, 확률 합이 1이 아닌 경우 등 정확성 문제",
+            "- 이슈 요구사항 누락",
+            "- 담당 영역·공유 계약 위반",
+            "- 새 기능에 테스트가 없거나 테스트가 실제로 검증하지 못하는 경우",
+            "스타일 취향, 사소한 이름 문제는 지적하지 마라.",
+            "",
+            "## 출력 형식",
+            "문제마다 한 줄: `파일:줄 — 문제 — 고치는 방법`. 문제가 없으면 '문제 없음'.",
+            "마지막 줄은 반드시 `VERDICT: APPROVE` 또는 `VERDICT: CHANGES` 중 하나.",
+            "",
+            "## diff (origin/main...HEAD)",
+            "```diff",
+            diff,
+            "```",
+        ]
+    )
+
+
+# --------------------------------------------------------------------------- shell plumbing
+
+
+@dataclass
+class Ctx:
+    main_repo: Path
+    worktrees: Path
+    prompt_dir: Path
+    log_dir: Path
+    dry_run: bool
+    timeout: int
+    max_budget_usd: float | None
+
+
+def sh(
+    cmd: Sequence[str],
+    cwd: Path,
+    *,
+    check: bool = True,
+    stdin: str | None = None,
+    timeout: int | None = 600,
+    env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    full_env = {**os.environ, **(env or {})}
+    proc = subprocess.run(
+        list(cmd),
+        cwd=cwd,
+        input=stdin,
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env=full_env,
+    )
+    if check and proc.returncode != 0:
+        raise RuntimeError(
+            f"명령 실패 ({proc.returncode}): {' '.join(cmd)}\n{tail(proc.stdout + proc.stderr, 30)}"
+        )
+    return proc
+
+
+def runner_command(
+    runner: str, cwd: Path, git_dir: Path, last_msg: Path, *, read_only: bool, budget: float | None
+) -> list[str]:
+    if runner == "codex":
+        cmd = ["codex", "exec", "-C", str(cwd), "-o", str(last_msg)]
+        if read_only:
+            cmd += ["-s", "read-only"]
+        else:
+            # Worktree commits write into the main repo's .git, outside the workspace root.
+            cmd += ["-s", "workspace-write", "--add-dir", str(git_dir)]
+        return [*cmd, "-"]
+    if runner == "claude":
+        cmd = ["claude", "-p", "--no-session-persistence"]
+        if budget is not None:
+            cmd += ["--max-budget-usd", str(budget)]
+        # Tool lists are variadic, so each rule is its own argv item and they go last.
+        if read_only:
+            return [
+                *cmd,
+                "--allowedTools",
+                *(
+                    "Read",
+                    "Grep",
+                    "Glob",
+                    "Bash(git diff:*)",
+                    "Bash(git log:*)",
+                    "Bash(git show:*)",
+                ),
+            ]
+        return [
+            *cmd,
+            "--permission-mode",
+            "acceptEdits",
+            "--add-dir",
+            str(git_dir),
+            "--disallowedTools",
+            *CLAUDE_DENY,
+            "--allowedTools",
+            *CLAUDE_ALLOW,
+        ]
+    raise ValueError(f"runner {runner!r} cannot be executed")
+
+
+CLAUDE_ALLOW = (
+    "Read",
+    "Edit",
+    "Write",
+    "Grep",
+    "Glob",
+    "Bash(git:*)",
+    "Bash(.venv/bin/*)",
+    "Bash(python3:*)",
+    "Bash(ls:*)",
+    "Bash(mkdir:*)",
+)
+CLAUDE_DENY = (
+    "Bash(git push:*)",
+    "Bash(git switch:*)",
+    "Bash(git checkout:*)",
+    "Bash(git reset --hard:*)",
+    "Bash(gh:*)",
+)
+
+
+class Job:
+    """One agent working through its issues in its own worktree."""
+
+    def __init__(
+        self,
+        ctx: Ctx,
+        agent: str,
+        runner: str,
+        reviewer: str,
+        *,
+        max_issues: int,
+        max_fix: int,
+        max_review: int,
+        only: Sequence[int],
+    ) -> None:
+        self.ctx = ctx
+        self.agent = agent
+        self.runner = runner
+        self.reviewer = reviewer
+        self.max_issues = max_issues
+        self.max_fix = max_fix
+        self.max_review = max_review
+        self.only = only
+        self.wt = ctx.worktrees / agent
+        self.git_dir = ctx.main_repo / ".git"
+        self.results: list[dict] = []
+        self.last_summary = ""
+
+    # ---------------------------------------------------------------- logging
+
+    def log(self, msg: str) -> None:
+        stamp = datetime.now().strftime("%H:%M:%S")
+        with _print_lock:
+            print(f"{stamp} [{self.agent}] {msg}", flush=True)
+
+    def write_log(self, name: str, text: str) -> Path:
+        path = self.ctx.log_dir / f"{self.agent}-{name}"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    # ---------------------------------------------------------------- steps
+
+    def guide_text(self) -> str:
+        files = sorted(self.ctx.prompt_dir.glob(f"{self.agent}_*.md"))
+        return "\n\n".join(f.read_text(encoding="utf-8") for f in files)
+
+    def fetch_issues(self) -> list[dict]:
+        out = sh(
+            [
+                "gh",
+                "issue",
+                "list",
+                "--state",
+                "open",
+                "--label",
+                f"agent:{self.agent}",
+                "--limit",
+                "100",
+                "--json",
+                "number,title,body,labels",
+            ],
+            self.ctx.main_repo,
+        ).stdout
+        all_open = sh(
+            ["gh", "issue", "list", "--state", "open", "--limit", "500", "--json", "number"],
+            self.ctx.main_repo,
+        ).stdout
+        open_numbers = {i["number"] for i in json.loads(all_open)}
+        issues = json.loads(out)
+        picked = eligible_issues(issues, self.only, open_numbers)
+        for issue in issues:
+            waiting = dependencies(issue.get("body")) & open_numbers
+            if waiting and issue not in picked:
+                self.log(f"#{issue['number']} 대기: 선행 이슈 {sorted(waiting)}가 아직 열려 있음")
+        return picked[: self.max_issues]
+
+    def run_agent(self, runner: str, prompt: str, tag: str, *, read_only: bool) -> str:
+        last = self.ctx.log_dir / f"{self.agent}-{tag}.last.txt"
+        cmd = runner_command(
+            runner, self.wt, self.git_dir, last, read_only=read_only, budget=self.ctx.max_budget_usd
+        )
+        self.write_log(f"{tag}.prompt.md", prompt)
+        self.log(f"{tag}: {runner} 실행 중 (최대 {self.ctx.timeout // 60}분)")
+        started = time.monotonic()
+        try:
+            proc = sh(cmd, self.wt, check=False, stdin=prompt, timeout=self.ctx.timeout)
+            reply = proc.stdout
+            output = proc.stdout + ("\n[stderr]\n" + proc.stderr if proc.stderr else "")
+        except subprocess.TimeoutExpired as exc:
+            partial = exc.stdout or ""
+            if isinstance(partial, bytes):
+                partial = partial.decode("utf-8", "replace")
+            reply = partial
+            output = f"TIMEOUT after {self.ctx.timeout}s\n{partial}"
+        self.write_log(f"{tag}.out.txt", output)
+        self.log(f"{tag}: 끝 ({(time.monotonic() - started) / 60:.1f}분)")
+        if runner == "codex" and last.exists():
+            return last.read_text(encoding="utf-8")
+        return reply
+
+    def commit_leftovers(self, issue: int) -> None:
+        if sh(["git", "status", "--porcelain"], self.wt).stdout.strip():
+            sh(["git", "add", "-A"], self.wt)
+            sh(
+                ["git", "commit", "-m", f"[{self.agent}] #{issue} commit leftover agent changes"],
+                self.wt,
+            )
+            self.log("에이전트가 커밋하지 않은 변경을 대신 커밋함")
+
+    def gate(self) -> tuple[bool, str]:
+        changed = sh(["git", "diff", "--name-only", "origin/main...HEAD"], self.wt).stdout.split()
+        if not changed:
+            return False, "origin/main 대비 변경이 없다. 이슈를 구현하고 커밋하라."
+        report: list[str] = []
+        problems = area_violations(self.agent, changed)
+        if problems:
+            report.append("### 영역 위반 (이 파일들의 변경을 되돌려라)\n" + "\n".join(problems))
+        for step in GATE_STEPS:
+            proc = sh(step, self.wt, check=False, timeout=1800)
+            if proc.returncode != 0:
+                report.append(
+                    f"### `{' '.join(step)}` 실패\n```\n{tail(proc.stdout + proc.stderr)}\n```"
+                )
+        return not report, "\n\n".join(report)
+
+    def build_until_green(self, issue: dict, branch: str, guide: str, feedback: str | None) -> bool:
+        n = issue["number"]
+        for attempt in range(1, self.max_fix + 2):
+            prompt = author_prompt(self.agent, issue, branch, guide, feedback)
+            reply = self.run_agent(self.runner, prompt, f"{n}-build{attempt}", read_only=False)
+            blocked = parse_marker(reply, "BLOCKED")
+            if blocked:
+                self.log(f"#{n} 에이전트가 멈춤: {blocked}")
+                self.last_summary = f"BLOCKED: {blocked}"
+                return False
+            self.last_summary = parse_marker(reply, "SUMMARY") or self.last_summary
+            self.commit_leftovers(n)
+            ok, report = self.gate()
+            if ok:
+                self.log(f"#{n} 완료 검사 통과 (시도 {attempt})")
+                return True
+            self.write_log(f"{n}-gate{attempt}.md", report)
+            self.log(f"#{n} 완료 검사 실패 (시도 {attempt}/{self.max_fix + 1})")
+            feedback = "완료 검사가 실패했다:\n\n" + report
+        return False
+
+    def open_pr(self, issue: dict) -> str:
+        n = issue["number"]
+        sh(["git", "push", "-u", "origin", "HEAD"], self.wt)
+        body = (
+            f"Closes #{n}\n\n{self.last_summary or ''}\n\n---\n"
+            f"자동 생성: `scripts/orchestrate.py` (작성 {self.runner}, 리뷰 {self.reviewer}). "
+            "머지는 사람이 한다."
+        )
+        url = sh(
+            [
+                "gh",
+                "pr",
+                "create",
+                "--head",
+                sh(["git", "branch", "--show-current"], self.wt).stdout.strip(),
+                "--title",
+                f"[{self.agent}] #{n} {strip_area_tag(issue['title'])}",
+                "--body",
+                body,
+            ],
+            self.wt,
+        ).stdout.strip()
+        self.log(f"#{n} PR 생성: {url}")
+        return url
+
+    def review_loop(self, issue: dict, branch: str, guide: str, pr: str) -> str:
+        n = issue["number"]
+        for rnd in range(1, self.max_review + 1):
+            diff = sh(["git", "diff", "origin/main...HEAD"], self.wt).stdout
+            reply = self.run_agent(
+                self.reviewer,
+                review_prompt(self.agent, issue, diff),
+                f"{n}-review{rnd}",
+                read_only=True,
+            )
+            verdict = parse_verdict(reply) or "CHANGES"
+            comment = f"**자동 리뷰 {rnd}회차 ({self.reviewer})** — {verdict}\n\n{reply.strip()}"
+            sh(["gh", "pr", "comment", pr, "--body-file", "-"], self.wt, stdin=comment)
+            self.log(f"#{n} 리뷰 {rnd}회차: {verdict}")
+            if verdict == "APPROVE":
+                return "리뷰 통과 — 머지 대기"
+            if rnd == self.max_review:
+                break
+            feedback = "리뷰어가 수정을 요청했다:\n\n" + reply.strip()
+            if not self.build_until_green(issue, branch, guide, feedback):
+                sh(["git", "push"], self.wt, check=False)
+                return "리뷰 반영 중 검사 실패 — 사람 확인 필요"
+            sh(["git", "push"], self.wt)
+        return f"리뷰 {self.max_review}회 후에도 수정 요청 — 사람 확인 필요"
+
+    def handle(self, issue: dict, guide: str) -> dict:
+        n = issue["number"]
+        slug = slugify(issue["title"])
+        branch = f"{self.agent}/{n}-{slug}"
+        result = {"agent": self.agent, "issue": n, "title": issue["title"], "pr": "", "status": ""}
+        self.last_summary = ""
+        if self.ctx.dry_run:
+            prompt = author_prompt(self.agent, issue, branch, guide)
+            path = self.write_log(f"{n}-build1.prompt.md", prompt)
+            cmd = runner_command(
+                self.runner, self.wt, self.git_dir, Path("last.txt"), read_only=False, budget=None
+            )
+            self.log(f"[dry-run] #{n} → 브랜치 {branch}")
+            self.log(f"[dry-run]   실행: {' '.join(cmd)}  (프롬프트 {path})")
+            self.log(
+                f"[dry-run]   리뷰: {self.reviewer}, "
+                f"수정 최대 {self.max_fix}회, 리뷰 {self.max_review}회"
+            )
+            result["status"] = "dry-run"
+            return result
+        sh(
+            ["scripts/start_task.sh", str(n), slug],
+            self.wt,
+            env={"AGENT_NAME": self.agent},
+            timeout=120,
+        )
+        sh(["git", "branch", "--unset-upstream"], self.wt, check=False)
+        self.log(f"#{n} 시작: {branch}")
+        if not self.build_until_green(issue, branch, guide, None):
+            sh(["git", "push", "-u", "origin", "HEAD"], self.wt, check=False)
+            if self.last_summary.startswith("BLOCKED"):
+                result["status"] = self.last_summary
+            else:
+                result["status"] = "완료 검사 실패 — 사람 확인 필요 (브랜치 push됨, PR 없음)"
+            return result
+        result["pr"] = self.open_pr(issue)
+        if self.reviewer == "none":
+            result["status"] = "PR 생성 — 리뷰 생략, 머지 대기"
+        else:
+            result["status"] = self.review_loop(issue, branch, guide, result["pr"])
+        return result
+
+    def run(self) -> list[dict]:
+        if self.runner == "none":
+            self.log(
+                "실행기가 없어 건너뜀 (Antigravity는 CLI가 없음). "
+                f"--runner {self.agent}=claude 처럼 대신 돌릴 수 있다."
+            )
+            return []
+        if not self.wt.is_dir():
+            self.log(f"worktree 없음: {self.wt} (scripts/setup_worktrees.sh)")
+            return []
+        if sh(["git", "status", "--porcelain"], self.wt).stdout.strip():
+            self.log("worktree에 커밋 안 된 변경이 있어 건너뜀")
+            return []
+        issues = self.fetch_issues()
+        if not issues:
+            self.log("할 수 있는 이슈 없음 (열린 이슈가 없거나 모두 status:in-progress)")
+            return []
+        guide = self.guide_text()
+        for issue in issues:
+            try:
+                self.results.append(self.handle(issue, guide))
+            except Exception as exc:  # keep other agents running
+                self.log(f"#{issue['number']} 오류: {exc}")
+                self.results.append(
+                    {
+                        "agent": self.agent,
+                        "issue": issue["number"],
+                        "title": issue["title"],
+                        "pr": "",
+                        "status": f"오류: {str(exc).splitlines()[0]}",
+                    }
+                )
+        return self.results
+
+
+# --------------------------------------------------------------------------- main
+
+
+def notify(message: str) -> None:
+    if sys.platform == "darwin":
+        script = f'display notification {json.dumps(message)} with title "orchestrate"'
+        subprocess.run(["osascript", "-e", script], check=False, capture_output=True)
+
+
+def summary_markdown(results: Sequence[dict]) -> str:
+    lines = ["| 에이전트 | 이슈 | PR | 상태 |", "|---|---|---|---|"]
+    for r in results:
+        lines.append(
+            f"| {r['agent']} | #{r['issue']} {r['title']} | {r['pr'] or '-'} | {r['status']} |"
+        )
+    return "\n".join(lines)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument("--agents", default="claude,codex", help="쉼표 구분 (기본: claude,codex)")
+    ap.add_argument("--issue", type=int, action="append", default=[], help="이 이슈만 (반복 가능)")
+    ap.add_argument(
+        "--runner", action="append", default=[], help="AGENT=RUNNER, 예: antigravity=claude"
+    )
+    ap.add_argument(
+        "--reviewer", action="append", default=[], help="AGENT=RUNNER, none이면 리뷰 생략"
+    )
+    ap.add_argument(
+        "--max-issues", type=int, default=1, help="에이전트당 이번 실행에서 처리할 이슈 수"
+    )
+    ap.add_argument("--max-fix", type=int, default=3, help="완료 검사 실패 시 재시도 횟수")
+    ap.add_argument("--max-review", type=int, default=2, help="리뷰 회차 상한")
+    ap.add_argument("--timeout", type=int, default=45 * 60, help="에이전트 1회 실행 제한(초)")
+    ap.add_argument("--max-budget-usd", type=float, default=None, help="claude 1회 실행 비용 상한")
+    ap.add_argument("--sequential", action="store_true", help="에이전트를 동시에 말고 차례로")
+    ap.add_argument("--dry-run", action="store_true", help="이슈 선택과 명령만 보여주고 실행 안 함")
+    args = ap.parse_args(argv)
+
+    agents = [a.strip() for a in args.agents.split(",") if a.strip()]
+    for a in agents:
+        if a not in AGENTS:
+            ap.error(f"알 수 없는 에이전트: {a}")
+    runners = parse_assignments(args.runner, DEFAULT_RUNNER)
+    reviewers = parse_assignments(args.reviewer, DEFAULT_REVIEWER)
+
+    here = Path(__file__).resolve().parent
+    common = sh(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], here).stdout
+    main_repo = Path(common.strip()).parent
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    log_dir = main_repo / "runs" / "orchestrator" / stamp
+    log_dir.mkdir(parents=True, exist_ok=True)
+    ctx = Ctx(
+        main_repo=main_repo,
+        worktrees=main_repo.parent / f"{main_repo.name}-worktrees",
+        prompt_dir=main_repo.parent / "prompts",
+        log_dir=log_dir,
+        dry_run=args.dry_run,
+        timeout=args.timeout,
+        max_budget_usd=args.max_budget_usd,
+    )
+    print(f"로그: {log_dir}")
+    if not args.dry_run:
+        sh(["git", "fetch", "origin"], main_repo)
+
+    jobs = [
+        Job(
+            ctx,
+            a,
+            runners[a],
+            reviewers[a],
+            max_issues=args.max_issues,
+            max_fix=args.max_fix,
+            max_review=args.max_review,
+            only=args.issue,
+        )
+        for a in agents
+    ]
+    if args.sequential:
+        results = [r for job in jobs for r in job.run()]
+    else:
+        with ThreadPoolExecutor(max_workers=len(jobs) or 1) as pool:
+            results = [r for rs in pool.map(Job.run, jobs) for r in rs]
+
+    table = summary_markdown(results)
+    (log_dir / "summary.md").write_text(table + "\n", encoding="utf-8")
+    print("\n" + table)
+    print("\n머지는 직접 하세요: gh pr list  →  확인 후  gh pr merge <번호>")
+    if not args.dry_run:
+        notify(f"오케스트레이터 끝: 이슈 {len(results)}개 처리")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
