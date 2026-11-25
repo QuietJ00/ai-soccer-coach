@@ -1,6 +1,7 @@
 """Tests for the pure helpers in scripts/orchestrate.py (no git, gh or agent calls)."""
 
 import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,8 @@ _PATH = Path(__file__).resolve().parents[1] / "scripts" / "orchestrate.py"
 _spec = importlib.util.spec_from_file_location("orchestrate", _PATH)
 assert _spec and _spec.loader
 orch = importlib.util.module_from_spec(_spec)
+# @dataclass looks the module up in sys.modules (Python ≤3.12), so register it first.
+sys.modules[_spec.name] = orch
 _spec.loader.exec_module(orch)
 
 
