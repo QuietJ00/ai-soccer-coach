@@ -3,7 +3,8 @@
 One row per (match_id, team, t), 18 rows per team, with columns:
     match_id, team, t, score_diff, subs_left, man_adv,
     xg_for, xg_against, goals_for, goals_against,
-    sub_type, stance_proxy, fatigue, fatigue_minutes
+    sub_type, stance_proxy, fatigue, fatigue_minutes, sub_position_missing,
+    final_third_passes_for, final_third_passes_against, field_tilt
 
 The state counts and fatigue describe the instant BEFORE the interval.
 Goals/xG describe its events. Periods 3+ (extra time/shootouts) are excluded;
@@ -20,8 +21,13 @@ conversion defaults to 40/70 minutes; explicit cutoffs bypass calibration.
 Goalkeepers are excluded. Any later predictive tuning belongs on held-out data.
 Missing Starting XI is an error rather than silently inventing fatigue.
 
-sub_type=LIKE_FOR_LIKE for any substitution and stance_proxy=BALANCED are
-explicit placeholders until issue #5's position/stance classification. Multiple
+Substitution labels compare outgoing/incoming position lines. Stance labels use
+training-only terciles of completed final-third pass share (field tilt). These
+are retrospective observations, not causal coaching decisions: losing teams
+may attack more, so #6 must control for score_diff and t. See data/proxies.py
+for role inference, tie/missing-data conventions, and limitations. Standalone
+event conversion requires stance_thresholds to label non-neutral stances;
+build_intervals learns them on the training matches. Multiple
 substitutions reduce subs_left by their actual player count; a later model's
 single-substitution action is an approximation. Raw events remain cached for #5.
 Exceptional counts beyond the competition limit (e.g. concussion replacements)
@@ -45,6 +51,13 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from soccer_coach.data.proxies import (
+    aggregate_substitutions,
+    calibrate_stance_thresholds,
+    completed_final_third_pass,
+    stance_from_field_tilt,
+    substitution_changes,
+)
 from soccer_coach.mdp.spaces import MAX_SUBS, N_STEPS, Fatigue, clip_score_diff
 
 FATIGUE_THRESHOLDS = (40.0, 70.0)
@@ -65,6 +78,10 @@ COLUMNS = [
     "stance_proxy",
     "fatigue",
     "fatigue_minutes",
+    "sub_position_missing",
+    "final_third_passes_for",
+    "final_third_passes_against",
+    "field_tilt",
 ]
 
 
@@ -222,6 +239,7 @@ def events_to_intervals(
     teams: tuple[str, str],
     substitution_limit: int = MAX_SUBS,
     fatigue_thresholds: tuple[float, float] = FATIGUE_THRESHOLDS,
+    stance_thresholds: tuple[float, float] | None = None,
 ) -> pd.DataFrame:
     """Pure event aggregation with pre-interval State semantics (MDP p.29, 36).
 
@@ -238,6 +256,12 @@ def events_to_intervals(
     goals = {team: [0] * N_STEPS for team in teams}
     xg = {team: [0.0] * N_STEPS for team in teams}
     substitutions = {team: [0] * N_STEPS for team in teams}
+    line_changes: dict[str, list[list[int]]] = {
+        team: [[] for _ in range(N_STEPS)] for team in teams
+    }
+    missing_positions = {team: [0] * N_STEPS for team in teams}
+    final_third_passes = {team: [0] * N_STEPS for team in teams}
+    changes = substitution_changes(ordered)
     goal_events: dict[int, str] = {}
     own_against = {
         (e["period"], _minute(e), _name(e.get("team")))
@@ -264,6 +288,11 @@ def events_to_intervals(
             goal_events[i] = scorer
         if kind == "Substitution":
             substitutions[team][t] += 1
+            change, missing = changes[i]
+            line_changes[team][t].append(change)
+            missing_positions[team][t] += int(missing)
+        if completed_final_third_pass(event):
+            final_third_passes[team][t] += 1
 
     score = dict.fromkeys(teams, 0)
     used = dict.fromkeys(teams, 0)
@@ -304,6 +333,12 @@ def events_to_intervals(
             minutes = [max(0.0, t * 5 - entry) for entry, gk in active[team].values() if not gk]
             if not minutes:
                 raise ValueError(f"no active outfield players for {team}")
+            passes_for, passes_against = final_third_passes[team][t], final_third_passes[other][t]
+            tilt = (
+                passes_for / (passes_for + passes_against)
+                if passes_for + passes_against
+                else np.nan
+            )
             rows.append(
                 {
                     "match_id": match_id,
@@ -316,10 +351,14 @@ def events_to_intervals(
                     "xg_against": xg[other][t],
                     "goals_for": goals[team][t],
                     "goals_against": goals[other][t],
-                    "sub_type": "LIKE_FOR_LIKE" if substitutions[team][t] else "NONE",
-                    "stance_proxy": "BALANCED",
+                    "sub_type": aggregate_substitutions(line_changes[team][t]).name,
+                    "stance_proxy": stance_from_field_tilt(tilt, stance_thresholds).name,
                     "fatigue": fatigue_level(sum(minutes) / len(minutes), fatigue_thresholds).name,
                     "fatigue_minutes": sum(minutes) / len(minutes),
+                    "sub_position_missing": missing_positions[team][t],
+                    "final_third_passes_for": passes_for,
+                    "final_third_passes_against": passes_against,
+                    "field_tilt": tilt,
                 }
             )
     table = pd.DataFrame(rows, columns=COLUMNS)
@@ -369,13 +408,18 @@ def build_intervals(
                 }
             )
     table = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=COLUMNS)
-    training = fatigue_training_matches(list(seen)) if fatigue_thresholds is None else []
+    training = fatigue_training_matches(list(seen))
+    fatigue_training = training if fatigue_thresholds is None else []
     if fatigue_thresholds is None:
         fatigue_thresholds = calibrate_fatigue_thresholds(table, training)
     table["fatigue"] = [
         fatigue_level(minutes, fatigue_thresholds).name for minutes in table.fatigue_minutes
     ]
     table.attrs["fatigue_thresholds"] = fatigue_thresholds
+    stance_thresholds = calibrate_stance_thresholds(table, training)
+    table["stance_proxy"] = [
+        stance_from_field_tilt(tilt, stance_thresholds).name for tilt in table.field_tilt
+    ]
     metadata = {
         "source": "StatsBomb Open Data: https://github.com/statsbomb/open-data",
         "matches": matches,
@@ -383,14 +427,34 @@ def build_intervals(
         "interval_count": len(table),
         "fatigue_thresholds_minutes": fatigue_thresholds,
         "fatigue_calibration": {
-            "method": "training_match_terciles" if training else "explicit_thresholds",
-            "training_match_ids": training,
+            "method": "training_match_terciles" if fatigue_training else "explicit_thresholds",
+            "training_match_ids": fatigue_training,
             "split_seed": FATIGUE_SPLIT_SEED,
             "train_fraction": TRAIN_FRACTION,
         },
         "stoppage_intervals": {"first_half": 8, "second_half": 17},
         "excluded_periods": [3, 4, 5],
-        "action_labels": "placeholders pending issue #5",
+        "action_labels": "position-line changes and training-calibrated field tilt",
+        "substitution_proxy": {
+            "multiple_substitutions": "sign of summed signed line changes; zero -> LIKE_FOR_LIKE",
+            "missing_position_count": int(table.sub_position_missing.sum()),
+            "missing_position_fallback": "neutral line change, counted in sub_position_missing",
+        },
+        "stance_calibration": {
+            "method": "training_match_terciles"
+            if stance_thresholds
+            else "neutral_no_training_passes",
+            "thresholds": stance_thresholds,
+            "training_match_ids": training,
+            "split_seed": FATIGUE_SPLIT_SEED,
+            "train_fraction": TRAIN_FRACTION,
+            "training_observations": int(
+                table.loc[table.match_id.isin(training), "field_tilt"].notna().sum()
+            ),
+            "missing_tilt_count": int(table.field_tilt.isna().sum()),
+            "missing_or_cutoff_tie": "BALANCED",
+            "final_third": "completed passes starting at x > 80 (120x80 coordinates)",
+        },
     }
     return table, metadata
 
