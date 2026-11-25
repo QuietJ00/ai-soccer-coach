@@ -150,28 +150,20 @@ def plot_coefficients(
         raise ValueError("No features to plot")
 
     ci_map = _extract_bootstrap_ci(params)
-    has_ci = ci_map is not None and any(f in ci_map for f in features)
-
-    xerr_for: np.ndarray | None = None
-    xerr_ag: np.ndarray | None = None
-    if has_ci and ci_map is not None:
-        lo_f, hi_f, lo_a, hi_a = [], [], [], []
-        for f, mf, ma in zip(features, mult_for, mult_ag, strict=True):
+    ci_for_rows: list[tuple[int, float, float]] = []
+    ci_ag_rows: list[tuple[int, float, float]] = []
+    if ci_map is not None:
+        for idx, f in enumerate(features):
             entry = ci_map.get(f)
-            if isinstance(entry, Mapping) and "for" in entry and "against" in entry:
-                f_lo, f_hi = float(entry["for"][0]), float(entry["for"][1])
-                a_lo, a_hi = float(entry["against"][0]), float(entry["against"][1])
-                lo_f.append(max(0.0, mf - f_lo))
-                hi_f.append(max(0.0, f_hi - mf))
-                lo_a.append(max(0.0, ma - a_lo))
-                hi_a.append(max(0.0, a_hi - ma))
-            else:
-                lo_f.append(0.0)
-                hi_f.append(0.0)
-                lo_a.append(0.0)
-                hi_a.append(0.0)
-        xerr_for = np.array([lo_f, hi_f])
-        xerr_ag = np.array([lo_a, hi_a])
+            if not isinstance(entry, Mapping):
+                continue
+            if "for" in entry:
+                f_lo, f_hi = sorted((float(entry["for"][0]), float(entry["for"][1])))
+                ci_for_rows.append((idx, f_lo, f_hi))
+            if "against" in entry:
+                a_lo, a_hi = sorted((float(entry["against"][0]), float(entry["against"][1])))
+                ci_ag_rows.append((idx, a_lo, a_hi))
+    has_ci = bool(ci_for_rows or ci_ag_rows)
 
     fig_h = max(4.2, 0.48 * n + 1.8)
     fig, ax = plt.subplots(figsize=(10.5, fig_h))
@@ -185,9 +177,6 @@ def plot_coefficients(
         color="#2B6CB0",
         edgecolor="#1A365D",
         linewidth=0.6,
-        xerr=xerr_for,
-        capsize=2.5 if has_ci else 0,
-        error_kw={"ecolor": "#1A365D", "elinewidth": 1.1},
         label=label("우리 득점률 배수 exp(β_for)", "Scoring multiplier exp(β_for)"),
     )
     ax.barh(
@@ -197,11 +186,37 @@ def plot_coefficients(
         color="#C53030",
         edgecolor="#742A2A",
         linewidth=0.6,
-        xerr=xerr_ag,
-        capsize=2.5 if has_ci else 0,
-        error_kw={"ecolor": "#742A2A", "elinewidth": 1.1},
         label=label("상대 득점률 배수 exp(β_against)", "Conceding multiplier exp(β_against)"),
     )
+
+    if ci_for_rows:
+        y_f = np.array([y[i] - bar_h / 2 for i, _, _ in ci_for_rows], dtype=float)
+        mid_f = np.array([0.5 * (lo + hi) for _, lo, hi in ci_for_rows], dtype=float)
+        half_f = np.array([0.5 * (hi - lo) for _, lo, hi in ci_for_rows], dtype=float)
+        ax.errorbar(
+            mid_f,
+            y_f,
+            xerr=half_f,
+            fmt="none",
+            ecolor="#1A365D",
+            elinewidth=1.1,
+            capsize=2.5,
+            zorder=4,
+        )
+    if ci_ag_rows:
+        y_a = np.array([y[i] + bar_h / 2 for i, _, _ in ci_ag_rows], dtype=float)
+        mid_a = np.array([0.5 * (lo + hi) for _, lo, hi in ci_ag_rows], dtype=float)
+        half_a = np.array([0.5 * (hi - lo) for _, lo, hi in ci_ag_rows], dtype=float)
+        ax.errorbar(
+            mid_a,
+            y_a,
+            xerr=half_a,
+            fmt="none",
+            ecolor="#742A2A",
+            elinewidth=1.1,
+            capsize=2.5,
+            zorder=4,
+        )
 
     ax.axvline(1.0, color="#2D3748", linestyle="--", linewidth=1.2, zorder=3)
     ax.set_yticks(y)
@@ -209,12 +224,10 @@ def plot_coefficients(
     ax.invert_yaxis()
 
     max_val = max(max(mult_for), max(mult_ag), 1.2)
-    if xerr_for is not None and xerr_ag is not None:
-        max_val = max(
-            max_val,
-            float(np.max(np.array(mult_for) + xerr_for[1])),
-            float(np.max(np.array(mult_ag) + xerr_ag[1])),
-        )
+    if ci_for_rows:
+        max_val = max(max_val, max(hi for _, _, hi in ci_for_rows))
+    if ci_ag_rows:
+        max_val = max(max_val, max(hi for _, _, hi in ci_ag_rows))
     ax.set_xlim(0.0, max_val * 1.12)
     ax.set_xlabel(
         label(

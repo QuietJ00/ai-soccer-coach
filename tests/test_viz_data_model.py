@@ -72,8 +72,50 @@ def test_plot_coefficients_bar_count_and_ci() -> None:
         err_containers = [c for c in ax.containers if isinstance(c, ErrorbarContainer)]
         assert len(bar_containers) == 2
         assert len(err_containers) == 2
-        # Errorbar containers should be present when bootstrap CI exists
-        assert all(c.errorbar is not None for c in bar_containers)
+    finally:
+        plt.close(fig)
+
+
+def test_plot_coefficients_preserves_ci_endpoints_outside_point_estimate() -> None:
+    params = {
+        "schema_version": 1,
+        "feature_names": ["stance:DEFENSIVE", "stance:ATTACKING"],
+        "coef_for": [math.log(1.2), math.log(1.5)],
+        "coef_against": [math.log(0.9), math.log(1.0)],
+        "metadata": {
+            "bootstrap": {
+                "replicates": 50,
+                "coefficient_ci": {
+                    # Point estimate 1.2 lies below CI [1.3, 1.4]
+                    # Point estimate 0.9 lies above CI [0.6, 0.8]
+                    "stance:DEFENSIVE": {"for": [1.3, 1.4], "against": [0.6, 0.8]},
+                    # Point estimate 1.5 lies above CI [1.1, 1.3]
+                    # Point estimate 1.0 lies below CI [1.15, 1.35]
+                    "stance:ATTACKING": {"for": [1.1, 1.3], "against": [1.15, 1.35]},
+                },
+            }
+        },
+    }
+    fig = plot_coefficients(params)
+    try:
+        ax = fig.axes[0]
+        err_containers = [c for c in ax.containers if isinstance(c, ErrorbarContainer)]
+        assert len(err_containers) == 2
+
+        for_segments = err_containers[0].lines[2][0].get_segments()
+        ag_segments = err_containers[1].lines[2][0].get_segments()
+        assert len(for_segments) == 2
+        assert len(ag_segments) == 2
+
+        assert for_segments[0][0, 0] == pytest.approx(1.3)
+        assert for_segments[0][1, 0] == pytest.approx(1.4)
+        assert for_segments[1][0, 0] == pytest.approx(1.1)
+        assert for_segments[1][1, 0] == pytest.approx(1.3)
+
+        assert ag_segments[0][0, 0] == pytest.approx(0.6)
+        assert ag_segments[0][1, 0] == pytest.approx(0.8)
+        assert ag_segments[1][0, 0] == pytest.approx(1.15)
+        assert ag_segments[1][1, 0] == pytest.approx(1.35)
     finally:
         plt.close(fig)
 
