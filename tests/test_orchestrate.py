@@ -253,3 +253,23 @@ def test_first_paragraph_skips_markers():
     text = "\nPoisson 모델을 구현했다.\n테스트 통과.\n\nBLOCKED: git 권한"
     assert orch.first_paragraph(text) == "Poisson 모델을 구현했다. 테스트 통과."
     assert orch.first_paragraph("BLOCKED: x") == ""
+
+
+def test_agy_prompt_lists_allowed_commands_and_no_chaining():
+    issue = {"number": 38, "title": "t", "body": "b"}
+    text = orch.author_prompt("antigravity", issue, "antigravity/38-t", "", runner="agy")
+    assert "셸 명령 제한" in text and "`cat`" in text and "`.venv/bin/pytest`" in text
+    assert "&&" in text
+    assert "셸 명령 제한" not in orch.author_prompt("codex", issue, "codex/38-t", "")
+
+
+def test_agy_allow_list_has_read_commands_but_never_push():
+    names = orch.agy_command_names()
+    assert {"cat", "grep", "find", "echo", "git"} <= set(names)
+    assert "rm" not in names and "gh" not in names
+    assert "command(git push)" in orch.AGY_DENY
+
+
+def test_planner_prompt_keeps_outputs_inside_areas():
+    text = orch.planner_prompt(["claude", "antigravity"], "state", "", 3)
+    assert "모두 그 에이전트 영역 안" in text
