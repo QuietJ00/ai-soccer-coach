@@ -6,7 +6,7 @@
 ```
 열린 이슈 (agent:<이름>, status:in-progress 아님, 선행 이슈 닫힘)
   → scripts/start_task.sh 로 이슈 선점 + 브랜치 생성
-  → 에이전트를 headless로 실행 (codex exec / claude -p), 해당 worktree에서
+  → 에이전트를 headless로 실행 (codex exec / claude -p / agy -p), 해당 worktree에서
   → 완료 검사: 담당 영역 확인 + ruff check + ruff format --check + pytest
        실패하면 실패 로그를 넣어 다시 실행 (--max-fix, 기본 3회)
   → push + PR 생성 (Closes #n)
@@ -26,11 +26,12 @@
 
 ```bash
 scripts/orchestrate.py --dry-run                     # 무엇을 할지만 보여줌 (아무것도 안 바꿈)
-scripts/orchestrate.py                               # claude, codex 각각 이슈 1개씩, 머지는 사람이
+scripts/orchestrate.py                               # 세 에이전트 각각 이슈 1개씩, 머지는 사람이
 scripts/orchestrate.py --auto                        # 머지까지 하고 끝날 때까지 계속
 scripts/orchestrate.py --auto --max-rounds 3         # 라운드 수 제한
 scripts/orchestrate.py --agents codex --issue 6      # 이슈 하나만
 scripts/orchestrate.py --agents antigravity --runner antigravity=claude   # Antigravity 대신 Claude
+scripts/orchestrate.py --model claude=sonnet --effort codex=medium         # 모델 바꾸기
 scripts/orchestrate.py --max-budget-usd 5            # claude 1회 실행 비용 상한
 ```
 
@@ -39,6 +40,21 @@ scripts/orchestrate.py --max-budget-usd 5            # claude 1회 실행 비용
 
 로그와 프롬프트, 에이전트 출력, 검사 실패 내용은 `runs/orchestrator/<시각>/`에 남는다 (git에는 안 올라감).
 마지막 줄의 **종료 이유**를 보면 왜 멈췄는지 알 수 있다.
+
+## 모델 (토큰 절약을 위해 중간 등급이 기본)
+
+| 실행기 | 에이전트 | 모델 | effort |
+|---|---|---|---|
+| `claude -p` | claude, 리뷰어, 플래너 | `opus` | `medium` |
+| `codex exec` | codex, 리뷰어 | `gpt-6.1-sol` | `high` |
+| `agy -p` | antigravity | `gemini-4-neon-medium` | (모델 이름에 포함) |
+
+`--model RUNNER=MODEL`, `--effort RUNNER=LEVEL`로 바꿀 수 있다 (RUNNER는 `claude`/`codex`/`agy`).
+
+## 무인 실행 전 로그인
+
+- **Claude:** 오래 돌릴 거면 `claude setup-token`으로 장기 토큰을 만들어 둔다. 일반 로그인은 중간에 만료될 수 있다.
+- **Codex, Antigravity:** 각 앱/CLI에 로그인돼 있으면 된다 (`codex login`, `agy`).
 
 ## `--auto`가 멈추는 경우
 
@@ -54,6 +70,6 @@ scripts/orchestrate.py --max-budget-usd 5            # claude 1회 실행 비용
 - **담당 영역:** AGENTS.md 표를 그대로 검사한다. 공유 계약 파일(`spaces.py`, `transition.py`, `MDP_SPEC.md`, `DECISIONS.md`, `pyproject.toml`)을 바꾸면 검사에서 실패한다. 계약 변경은 사람이 따로 PR로 한다.
 - **에이전트 권한:** 에이전트는 push, `gh`, 브랜치 전환을 못 한다. Claude는 도구 차단 목록으로, Codex는 workspace-write 샌드박스로 막는다. push, PR, 머지는 오케스트레이터만 한다.
 - **다른 세션과 같이 쓰지 않기:** 오케스트레이터는 `ai-soccer-coach-worktrees/<에이전트>` 폴더의 브랜치를 바꾼다. 실행하는 동안에는 Codex 앱, Antigravity, Claude 채팅 세션이 그 폴더에서 작업하지 않게 한다.
-- **Antigravity:** CLI가 없어 기본으로 건너뛴다. `--runner antigravity=claude`로 Claude가 antigravity worktree에서 대신 작업하게 할 수 있다. 플래너는 실행 가능한 에이전트에게만 이슈를 배정한다.
+- **Antigravity:** Antigravity CLI `agy`로 돌린다. 파일 수정은 허용하고, 명령은 허용 목록(`git`, `.venv/bin/ruff`, `.venv/bin/pytest` 등)만 쓸 수 있다. `git push`, `gh`, 브랜치 전환은 차단 목록으로 막는다. Codex와 달리 OS 샌드박스가 없으니, 담당 영역 검사와 리뷰가 안전장치다. 실험해 보니 agy는 읽기 전용 모드를 보장할 수 없어서, **작성자로만 쓰고 리뷰어나 플래너로는 쓸 수 없다.** Antigravity 작업의 리뷰는 Codex가 맡는다. `agy`가 없는 Mac에서는 자동으로 건너뛴다.
 - **건너뛰는 경우:** worktree에 커밋 안 된 변경이 있으면 그 에이전트는 건너뛴다.
 - **Codex 네트워크:** Codex 샌드박스는 기본적으로 네트워크가 꺼져 있다. 데이터 다운로드나 `pip install`이 필요하면 `~/.codex/config.toml`에서 `sandbox_workspace_write.network_access = true`를 켠다.

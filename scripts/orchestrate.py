@@ -32,18 +32,19 @@ import fnmatch
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 AGENTS = ("claude", "codex", "antigravity")
-RUNNERS = ("claude", "codex", "none")
+RUNNERS = ("claude", "codex", "agy", "none")
 
 # Shared contract (AGENTS.md): only a human-approved, dedicated PR may touch these.
 CONTRACT = (
@@ -77,9 +78,18 @@ DENIED: dict[str, tuple[str, ...]] = {
     "antigravity": (),
 }
 
-DEFAULT_RUNNER = {"claude": "claude", "codex": "codex", "antigravity": "none"}
+DEFAULT_RUNNER = {"claude": "claude", "codex": "codex", "antigravity": "agy"}
 # Reviewer defaults to a different model family than the author.
 DEFAULT_REVIEWER = {"claude": "codex", "codex": "claude", "antigravity": "codex"}
+
+# (model, effort) per runner. Mid-tier on purpose so a long --auto run does not burn quota.
+# agy encodes the effort in the model name, so its effort is left empty.
+DEFAULT_MODELS: dict[str, tuple[str, str]] = {
+    "claude": ("opus", "medium"),
+    "codex": ("gpt-6.1-sol", "high"),
+    "agy": ("gemini-4-neon-medium", ""),
+}
+RUNNER_BINARY = {"claude": "claude", "codex": "codex", "agy": "agy"}
 
 GATE_STEPS: tuple[tuple[str, ...], ...] = (
     (".venv/bin/ruff", "check", "."),
@@ -239,6 +249,24 @@ def tail(text: str, n: int = TAIL_LINES) -> str:
     return "\n".join(lines[-n:])
 
 
+def parse_models(
+    model_args: Sequence[str], effort_args: Sequence[str]
+) -> dict[str, tuple[str, str]]:
+    """Apply `--model RUNNER=MODEL` / `--effort RUNNER=LEVEL` on top of DEFAULT_MODELS."""
+    models = dict(DEFAULT_MODELS)
+    for values, slot in ((model_args, 0), (effort_args, 1)):
+        for item in values:
+            runner, sep, value = item.partition("=")
+            if not sep or runner not in DEFAULT_MODELS or not value:
+                raise SystemExit(
+                    f"잘못된 지정: {item!r} (형식 RUNNER=값, RUNNER는 claude/codex/agy)"
+                )
+            pair = list(models[runner])
+            pair[slot] = value
+            models[runner] = (pair[0], pair[1])
+    return models
+
+
 def parse_assignments(values: Sequence[str], defaults: dict[str, str]) -> dict[str, str]:
     """['antigravity=claude'] -> defaults updated, validated."""
     out = dict(defaults)
@@ -389,6 +417,7 @@ class Ctx:
     auto_merge: bool = False
     merge_method: str = "squash"
     ci_timeout: int = 30 * 60
+    models: dict[str, tuple[str, str]] = field(default_factory=lambda: dict(DEFAULT_MODELS))
 
 
 def sh(
@@ -418,10 +447,23 @@ def sh(
 
 
 def runner_command(
-    runner: str, cwd: Path, git_dir: Path, last_msg: Path, *, read_only: bool, budget: float | None
+    runner: str,
+    cwd: Path,
+    git_dir: Path,
+    last_msg: Path,
+    *,
+    read_only: bool,
+    budget: float | None,
+    models: dict[str, tuple[str, str]] | None = None,
 ) -> list[str]:
+    """argv for one headless agent run, without the prompt (see `invocation`)."""
+    model, effort = (models or DEFAULT_MODELS).get(runner, ("", ""))
     if runner == "codex":
         cmd = ["codex", "exec", "-C", str(cwd), "-o", str(last_msg)]
+        if model:
+            cmd += ["-m", model]
+        if effort:
+            cmd += ["-c", f'model_reasoning_effort="{effort}"']
         if read_only:
             cmd += ["-s", "read-only"]
         else:
@@ -430,6 +472,10 @@ def runner_command(
         return [*cmd, "-"]
     if runner == "claude":
         cmd = ["claude", "-p", "--no-session-persistence"]
+        if model:
+            cmd += ["--model", model]
+        if effort:
+            cmd += ["--effort", effort]
         if budget is not None:
             cmd += ["--max-budget-usd", str(budget)]
         # Tool lists are variadic, so each rule is its own argv item and they go last.
@@ -457,7 +503,35 @@ def runner_command(
             "--allowedTools",
             *CLAUDE_ALLOW,
         ]
+    if runner == "agy":
+        cmd = ["agy"]
+        if model:
+            cmd += ["--model", model]
+        if effort:
+            cmd += ["--effort", effort]
+        if read_only:
+            # Tested: even without --mode, headless agy still deletes files, and "plan" writes a
+            # plan document instead of answering. There is no safe read-only mode, so agy is
+            # an author only — never a reviewer or planner.
+            raise ValueError("agy has no enforceable read-only mode; use it as an author only")
+        settings = {"permissions": {"allow": list(AGY_ALLOW), "deny": list(AGY_DENY)}}
+        return [
+            *cmd,
+            "--mode",
+            "accept-edits",
+            "--add-dir",
+            str(git_dir),
+            "--settings",
+            json.dumps(settings),
+        ]
     raise ValueError(f"runner {runner!r} cannot be executed")
+
+
+def invocation(runner: str, cmd: list[str], prompt: str) -> tuple[list[str], str | None]:
+    """codex/claude read the prompt from stdin; agy only takes it as the -p argument."""
+    if runner == "agy":
+        return [*cmd, "-p", prompt], None
+    return cmd, prompt
 
 
 CLAUDE_ALLOW = (
@@ -478,6 +552,23 @@ CLAUDE_DENY = (
     "Bash(git checkout:*)",
     "Bash(git reset --hard:*)",
     "Bash(gh:*)",
+)
+# agy matches command rules by program (and sub-command) name.
+AGY_ALLOW = (
+    "command(git)",
+    "command(.venv/bin/ruff)",
+    "command(.venv/bin/pytest)",
+    "command(.venv/bin/python)",
+    "command(python3)",
+    "command(ls)",
+    "command(mkdir)",
+)
+AGY_DENY = (
+    "command(git push)",
+    "command(git switch)",
+    "command(git checkout)",
+    "command(git reset)",
+    "command(gh)",
 )
 
 
@@ -559,13 +650,21 @@ class Job:
     def run_agent(self, runner: str, prompt: str, tag: str, *, read_only: bool) -> str:
         last = self.ctx.log_dir / f"{self.agent}-{tag}.last.txt"
         cmd = runner_command(
-            runner, self.wt, self.git_dir, last, read_only=read_only, budget=self.ctx.max_budget_usd
+            runner,
+            self.wt,
+            self.git_dir,
+            last,
+            read_only=read_only,
+            budget=self.ctx.max_budget_usd,
+            models=self.ctx.models,
         )
+        argv, stdin = invocation(runner, cmd, prompt)
         self.write_log(f"{tag}.prompt.md", prompt)
-        self.log(f"{tag}: {runner} 실행 중 (최대 {self.ctx.timeout // 60}분)")
+        model = self.ctx.models.get(runner, ("", ""))[0]
+        self.log(f"{tag}: {runner}({model}) 실행 중 (최대 {self.ctx.timeout // 60}분)")
         started = time.monotonic()
         try:
-            proc = sh(cmd, self.wt, check=False, stdin=prompt, timeout=self.ctx.timeout)
+            proc = sh(argv, self.wt, check=False, stdin=stdin, timeout=self.ctx.timeout)
             reply = proc.stdout
             output = proc.stdout + ("\n[stderr]\n" + proc.stderr if proc.stderr else "")
         except subprocess.TimeoutExpired as exc:
@@ -770,12 +869,21 @@ class Job:
             prompt = author_prompt(self.agent, issue, branch, guide)
             path = self.write_log(f"{n}-build1.prompt.md", prompt)
             cmd = runner_command(
-                self.runner, self.wt, self.git_dir, Path("last.txt"), read_only=False, budget=None
+                self.runner,
+                self.wt,
+                self.git_dir,
+                Path("last.txt"),
+                read_only=False,
+                budget=None,
+                models=self.ctx.models,
             )
+            if self.runner == "agy":  # the JSON settings blob is noise in a preview
+                cmd = cmd[: cmd.index("--settings")] + ["--settings", "{…}", "-p", "<프롬프트>"]
+            review_model = self.ctx.models.get(self.reviewer, ("", ""))
             self.log(f"[dry-run] #{n} → 브랜치 {branch}")
             self.log(f"[dry-run]   실행: {' '.join(cmd)}  (프롬프트 {path})")
             self.log(
-                f"[dry-run]   리뷰: {self.reviewer}, "
+                f"[dry-run]   리뷰: {self.reviewer}({' '.join(filter(None, review_model))}), "
                 f"수정 최대 {self.max_fix}회, 리뷰 {self.max_review}회"
             )
             result["status"] = "dry-run"
@@ -806,10 +914,15 @@ class Job:
 
     def run(self) -> list[dict]:
         if self.runner == "none":
-            self.log(
-                "실행기가 없어 건너뜀 (Antigravity는 CLI가 없음). "
-                f"--runner {self.agent}=claude 처럼 대신 돌릴 수 있다."
-            )
+            self.log("실행기가 none이라 건너뜀")
+            return []
+        missing = [
+            r
+            for r in {self.runner, self.reviewer} - {"none"}
+            if shutil.which(RUNNER_BINARY[r]) is None
+        ]
+        if missing:
+            self.log(f"CLI가 설치돼 있지 않아 건너뜀: {', '.join(missing)}")
             return []
         if not self.wt.is_dir():
             self.log(f"worktree 없음: {self.wt} (scripts/setup_worktrees.sh)")
@@ -905,6 +1018,7 @@ def plan_next_issues(ctx: Ctx, agents: Sequence[str], max_new: int, rnd: int) ->
         Path("unused"),
         read_only=True,
         budget=ctx.max_budget_usd,
+        models=ctx.models,
     )
     print(f"{datetime.now():%H:%M:%S} [planner] 다음 작업 계획 중")
     try:
@@ -958,7 +1072,22 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("--agents", default="claude,codex", help="쉼표 구분 (기본: claude,codex)")
+    ap.add_argument(
+        "--agents", default=",".join(AGENTS), help="쉼표 구분 (기본: claude,codex,antigravity)"
+    )
+    ap.add_argument(
+        "--model",
+        action="append",
+        default=[],
+        help="RUNNER=MODEL, 예: claude=sonnet (기본: claude=opus, codex=gpt-6.1-sol, "
+        "agy=gemini-4-neon-medium)",
+    )
+    ap.add_argument(
+        "--effort",
+        action="append",
+        default=[],
+        help="RUNNER=LEVEL, 예: codex=medium (기본: claude=medium, codex=high)",
+    )
     ap.add_argument("--issue", type=int, action="append", default=[], help="이 이슈만 (반복 가능)")
     ap.add_argument(
         "--runner", action="append", default=[], help="AGENT=RUNNER, 예: antigravity=claude"
@@ -997,6 +1126,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             ap.error(f"알 수 없는 에이전트: {a}")
     runners = parse_assignments(args.runner, DEFAULT_RUNNER)
     reviewers = parse_assignments(args.reviewer, DEFAULT_REVIEWER)
+    models = parse_models(args.model, args.effort)
+    if any(reviewers[a] == "agy" for a in agents):
+        ap.error("agy는 읽기 전용을 보장할 수 없어 리뷰어로 쓸 수 없다 (작성자로만 사용)")
     if args.auto_merge and any(reviewers[a] == "none" for a in agents):
         ap.error("--auto-merge에는 리뷰가 필요하다 (--reviewer AGENT=none과 함께 쓸 수 없음)")
 
@@ -1017,6 +1149,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         auto_merge=args.auto_merge and not args.dry_run,
         merge_method=args.merge_method,
         ci_timeout=args.ci_timeout,
+        models=models,
     )
     print(f"로그: {log_dir}")
     if not args.dry_run:

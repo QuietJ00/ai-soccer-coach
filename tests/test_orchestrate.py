@@ -177,3 +177,50 @@ def test_planner_prompt_lists_only_runnable_agents():
 def test_auto_merge_requires_reviewer():
     with pytest.raises(SystemExit):
         orch.main(["--dry-run", "--auto", "--agents", "codex", "--reviewer", "codex=none"])
+
+
+def test_default_models_are_mid_tier_and_reach_the_cli(tmp_path):
+    claude = orch.runner_command(
+        "claude", tmp_path, tmp_path, tmp_path, read_only=True, budget=None
+    )
+    assert claude[claude.index("--model") + 1] == "opus"
+    assert claude[claude.index("--effort") + 1] == "medium"
+    codex = orch.runner_command("codex", tmp_path, tmp_path, tmp_path, read_only=True, budget=None)
+    assert codex[codex.index("-m") + 1] == "gpt-6.1-sol"
+    assert 'model_reasoning_effort="high"' in codex
+    agy = orch.runner_command("agy", tmp_path, tmp_path, tmp_path, read_only=False, budget=None)
+    assert agy[agy.index("--model") + 1] == "gemini-4-neon-medium"
+    assert "--effort" not in agy
+
+
+def test_parse_models_overrides_and_validates():
+    got = orch.parse_models(["claude=sonnet"], ["codex=medium"])
+    assert got["claude"] == ("sonnet", "medium")
+    assert got["codex"] == ("gpt-6.1-sol", "medium")
+    assert got["agy"] == orch.DEFAULT_MODELS["agy"]
+    with pytest.raises(SystemExit):
+        orch.parse_models(["gemini=x"], [])
+
+
+def test_agy_takes_prompt_as_argument_and_blocks_push(tmp_path):
+    cmd = orch.runner_command(
+        "agy", tmp_path, tmp_path / ".git", tmp_path, read_only=False, budget=None
+    )
+    settings = json.loads(cmd[cmd.index("--settings") + 1])
+    assert "command(git push)" in settings["permissions"]["deny"]
+    assert "command(git)" in settings["permissions"]["allow"]
+    argv, stdin = orch.invocation("agy", cmd, "do the thing")
+    assert argv[-2:] == ["-p", "do the thing"] and stdin is None
+    argv, stdin = orch.invocation("codex", ["codex", "exec", "-"], "do the thing")
+    assert stdin == "do the thing" and argv[-1] == "-"
+    with pytest.raises(ValueError):
+        orch.runner_command("agy", tmp_path, tmp_path, tmp_path, read_only=True, budget=None)
+
+
+def test_agy_cannot_review():
+    with pytest.raises(SystemExit):
+        orch.main(["--dry-run", "--agents", "codex", "--reviewer", "codex=agy"])
+
+
+def test_antigravity_runs_on_agy_by_default():
+    assert orch.DEFAULT_RUNNER["antigravity"] == "agy"
