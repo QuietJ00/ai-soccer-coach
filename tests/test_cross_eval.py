@@ -1,5 +1,6 @@
 import csv
 import io
+from pathlib import Path
 
 import pytest
 
@@ -10,6 +11,7 @@ from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.sim import benchmark, demo, live
 from soccer_coach.sim.cross_eval import (
     CSV_FIELDS,
+    DEFAULT_CSV,
     cross_evaluate,
     disagreement,
     main,
@@ -79,6 +81,16 @@ def test_cli_prints_table_and_writes_csv(tmp_path, capsys):
         rows = list(csv.DictReader(f))
     assert tuple(rows[0]) == CSV_FIELDS
     assert len(rows) == (len(MODEL_NAMES) + 3) * len(MODEL_NAMES)
+
+
+def test_default_csv_path_is_gitignored_runs_dir(tmp_path, monkeypatch, capsys):
+    assert DEFAULT_CSV == Path("runs/cross_eval.csv")
+    assert "presentation" not in DEFAULT_CSV.parts
+    monkeypatch.chdir(tmp_path)
+    main([])
+    capsys.readouterr()
+    assert (tmp_path / "runs" / "cross_eval.csv").is_file()
+    assert not (tmp_path / "docs").exists()
 
 
 def test_demo_runs_with_data_model(capsys):

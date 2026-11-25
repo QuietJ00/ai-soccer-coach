@@ -35,7 +35,8 @@ from soccer_coach.sim.demo import BASELINE_KO, describe, pad, typical_fatigue
 from soccer_coach.sim.models import MODEL_NAMES, load_model
 from soccer_coach.solver.value_iteration import evaluate_policy, solve
 
-DEFAULT_CSV = Path("docs/presentation/data/cross_eval.csv")
+# runs/ is gitignored; docs/presentation/ belongs to antigravity, which reads this CSV via --out.
+DEFAULT_CSV = Path("runs/cross_eval.csv")
 CSV_FIELDS = (
     "policy",
     "kind",
