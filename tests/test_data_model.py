@@ -238,16 +238,21 @@ def test_match_split_and_selection_never_look_at_test(synthetic_table):
     assert not set(split["train"]) & (set(split["held_out"]) | set(split["test"]))
     assert not set(split["held_out"]) & set(split["test"])
     table["fatigue_minutes"] = table.t * 5.0
-    fitted, report = train_pipeline(table, l2_grid=(1.0, 10.0), k_grid=(0.1, 1.0))
+    fitted, report = train_pipeline(table, l2_grid=(1.0, 10.0), k_grid=(0.1, 1.0), bootstrap=2)
     changed = table.copy()
     test = changed.match_id.isin(split["test"])
     changed.loc[test, ["xg_for", "xg_against", "goals_for", "goals_against"]] = 100
     changed.loc[test, "fatigue_minutes"] = 1000
-    again, changed_report = train_pipeline(changed, l2_grid=(1.0, 10.0), k_grid=(0.1, 1.0))
+    again, changed_report = train_pipeline(
+        changed, l2_grid=(1.0, 10.0), k_grid=(0.1, 1.0), bootstrap=2
+    )
     assert np.array_equal(fitted.coef_for, again.coef_for)
     assert np.array_equal(fitted.coef_against, again.coef_against)
     assert np.array_equal(fitted.fatigue_probabilities, again.fatigue_probabilities)
     assert report["selected"] == changed_report["selected"]
+    assert report["bootstrap"] == changed_report["bootstrap"]
+    assert report["ablation"] == changed_report["ablation"]
+    assert report["held_out_goal_ll_by_model"] == changed_report["held_out_goal_ll_by_model"]
     assert report["test_goal_ll"] != changed_report["test_goal_ll"]
 
 
@@ -298,10 +303,104 @@ def test_fit_cli_writes_params_and_report_offline(synthetic_table, tmp_path, mon
     # Full solver integration is covered above; CLI focuses on orchestration/I/O.
     monkeypatch.setattr(fit, "policy_values", lambda model: {"optimal": 1.5})
     output = tmp_path / "fitted/params.json"
-    fit.main(["--input", str(source), "--output", str(output)])
+    fit.main(["--input", str(source), "--output", str(output), "--bootstrap", "2"])
     restored = DataTransitionModel.load(output)
     assert restored.metadata["policy_values"]["optimal"] == 1.5
     text = output.with_name("REPORT.md").read_text()
     assert "Mean goal log-likelihood" in text
     assert "Conditional association" in text
+    assert "95% CI (for)" in text
+    assert "state_only" in text
+    assert "cannot be presented as causal effects" in text
+    assert restored.metadata["bootstrap"]["replicates"] == 2
+    assert restored.metadata["ablation"]["bootstrap"]["replicates"] == 2
     assert "Saved parameters" in capsys.readouterr().out
+
+
+def test_match_bootstrap_toy_ci_and_reproducibility(synthetic_table):
+    from soccer_coach.data.fit import bootstrap_coefficients, fit_model
+
+    table = synthetic_table
+    fitted = fit_model(table, l2=0.01)
+    result = bootstrap_coefficients(table, fitted, bootstrap=40, seed=42)
+    for name, side, truth in (
+        ("stance:ATTACKING", "for", 1.35),
+        ("stance:DEFENSIVE", "for", 0.55),
+        ("stance:ATTACKING", "against", 1.55),
+        ("fatigue:HIGH", "against", 1.25),
+    ):
+        low, high = result["coefficient_ci"][name][side]
+        assert low < truth < high
+    small = bootstrap_coefficients(table, fitted, bootstrap=2, seed=17)
+    assert small == bootstrap_coefficients(
+        table.sample(frac=1, random_state=11), fitted, bootstrap=2, seed=17
+    )
+    assert small != bootstrap_coefficients(table, fitted, bootstrap=2, seed=18)
+    single = bootstrap_coefficients(table, fitted, bootstrap=1)
+    assert single["replicates"] == 1
+    assert all(low == high for ci in single["coefficient_ci"].values() for low, high in ci.values())
+    with pytest.raises(ValueError, match="positive integer"):
+        bootstrap_coefficients(table, fitted, bootstrap=0)
+
+
+def test_bootstrap_resamples_whole_matches_with_multiplicity(synthetic_table, monkeypatch):
+    from soccer_coach.data import fit
+
+    table = synthetic_table.iloc[:180].copy()  # five matches, two teams each
+    fitted = fit.fit_model(table)
+    # Unique row targets allow inspection of cluster membership through refits.
+    table["xg_for"] = np.arange(1, len(table) + 1)
+    seen = []
+
+    def inspect_refit(x, targets, goals, *, target, l2):
+        ids = targets[:, 0].astype(int) - 1
+        counts = np.bincount(ids, minlength=len(table))
+        multiplicities = counts.reshape(5, 36)
+        assert (multiplicities == multiplicities[:, :1]).all()
+        assert multiplicities[:, 0].sum() == 5
+        seen.append(multiplicities[:, 0])
+        return [np.zeros(len(FEATURE_NAMES)) for _ in range(2)], [1.0, 1.0]
+
+    monkeypatch.setattr(fit, "_fit_coefficients", inspect_refit)
+    fit.bootstrap_coefficients(table, fitted, bootstrap=4)
+    assert any((counts > 1).any() and (counts == 0).any() for counts in seen)
+
+
+def test_state_only_ablation_removes_all_action_goal_features(synthetic_table, tmp_path):
+    from soccer_coach.data.fit import design_matrix, fit_model, predict_rates
+
+    table = synthetic_table.iloc[:720].copy()
+    model = fit_model(table, feature_set="state_only")
+    removed = [i for i, name in enumerate(FEATURE_NAMES) if name.startswith(("stance:", "sub:"))]
+    assert (model.coef_for[removed] == 0).all()
+    assert (model.coef_against[removed] == 0).all()
+    changed = table.copy()
+    changed["stance_proxy"], changed["sub_type"] = "DEFENSIVE", "NONE"
+    assert np.array_equal(predict_rates(model, table), predict_rates(model, changed))
+    assert np.array_equal(
+        design_matrix(table, feature_set="state_only"),
+        design_matrix(changed, feature_set="state_only"),
+    )
+    state = State(10, -1, 2, 1, Fatigue.HIGH)
+    for action in legal_actions(state):
+        assert model.goal_rates(state, action) == pytest.approx(
+            predict_rates(
+                model,
+                table.iloc[:1].assign(
+                    t=10,
+                    score_diff=-1,
+                    subs_left=2,
+                    man_adv=1,
+                    fatigue="HIGH",
+                    stance_proxy=action.stance.name,
+                    sub_type=action.sub.name,
+                ),
+            )[0]
+        )
+        assert sum(p for _, p in model.outcomes(state, action)) == pytest.approx(1)
+    path = tmp_path / "ablation.json"
+    model.save(path)
+    restored = DataTransitionModel.load(path)
+    assert restored.outcomes(state, Action(Stance.ATTACKING, SubType.ATTACKING)) == model.outcomes(
+        state, Action(Stance.ATTACKING, SubType.ATTACKING)
+    )
