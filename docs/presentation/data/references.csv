@@ -1,0 +1,7 @@
+metric,value
+optimal_league,1.377865
+best_baseline_league,1.258591
+bench_untrained,0.937028
+bench_fixed_rule,1.174037
+bench_nominal,1.284048
+bench_oracle,1.305490
