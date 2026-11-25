@@ -24,10 +24,10 @@ from typing import TextIO
 
 from soccer_coach.mdp.reward import RewardScheme
 from soccer_coach.mdp.spaces import MAX_SUBS, N_STEPS, STEP_MINUTES, State, clip_score_diff
-from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.sim.baselines import BASELINES
 from soccer_coach.sim.demo import BASELINE_KO, FATIGUE_KO, describe, pad, typical_fatigue
 from soccer_coach.sim.history import DEFAULT_PATH, record_match
+from soccer_coach.sim.models import DEFAULT_MODEL, MODEL_NAMES, load_model
 from soccer_coach.sim.pitch import COLS, GOAL_ROWS, ROWS, US, Frame, MatchEngine
 from soccer_coach.solver.value_iteration import solve
 
@@ -205,7 +205,8 @@ def parse_score(text: str) -> tuple[int, int]:
 
 
 def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
-    parser = argparse.ArgumentParser(description="FM 스타일 실시간 경기 화면 (toy 모델)")
+    parser = argparse.ArgumentParser(description="FM 스타일 실시간 경기 화면")
+    parser.add_argument("--model", choices=MODEL_NAMES, default=DEFAULT_MODEL, help="전이 모델")
     parser.add_argument("--scheme", choices=[s.value for s in RewardScheme], default="league")
     parser.add_argument("--seed", type=int, default=3)
     parser.add_argument("--sub-cost", type=float, default=0.02)
@@ -239,7 +240,7 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
         layout = "side" if wide or not tty else "stack"
 
     scheme = RewardScheme(args.scheme)
-    model = ToyTransitionModel()
+    model = load_model(args.model)
     values, policy = solve(model, scheme, sub_cost=args.sub_cost)
     advisor, note = None, ""
     if args.coach in LEARNED:
