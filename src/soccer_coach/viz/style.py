@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import csv
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import matplotlib
 from matplotlib import font_manager, rcParams
 from matplotlib.figure import Figure
 
-from soccer_coach.mdp.spaces import Fatigue, Stance, SubType
+from soccer_coach.mdp.spaces import Action, Fatigue, Stance, State, SubType
+from soccer_coach.mdp.transition import TransitionModel
 
 KOREAN_FONT_CANDIDATES = ("NanumGothic", "AppleGothic", "Malgun Gothic")
 
@@ -146,3 +149,41 @@ def save(
     if close:
         matplotlib.pyplot.close(fig)
     return path
+
+
+def read_csv_rows(path: Path | str) -> list[dict[str, str]]:
+    """Read a UTF-8 CSV file into a list of row dicts."""
+    with Path(path).open("r", newline="", encoding="utf-8") as fh:
+        return list(csv.DictReader(fh))
+
+
+def write_csv_rows(
+    path: Path | str,
+    fieldnames: Sequence[str],
+    rows: Sequence[Mapping[str, object]],
+) -> Path:
+    """Write row dicts to a UTF-8 CSV file with LF line endings, creating parent dirs."""
+    dest = Path(path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    with dest.open("w", newline="", encoding="utf-8") as fh:
+        writer = csv.DictWriter(fh, fieldnames=fieldnames, lineterminator="\n")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow(row)
+    return dest
+
+
+class CachedTransitionModel:
+    """Memoizing wrapper around an immutable TransitionModel for repeated viz solves/MC evals."""
+
+    def __init__(self, model: TransitionModel) -> None:
+        self._model = model
+        self._cache: dict[tuple[State, Action], list[tuple[State, float]]] = {}
+
+    def outcomes(self, state: State, action: Action) -> list[tuple[State, float]]:
+        key = (state, action)
+        cached = self._cache.get(key)
+        if cached is None:
+            cached = self._model.outcomes(state, action)
+            self._cache[key] = cached
+        return cached

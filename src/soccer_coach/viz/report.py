@@ -50,6 +50,7 @@ from soccer_coach.viz.policy_heatmap import (
 )
 from soccer_coach.viz.style import (
     STANCE_COLORS,
+    CachedTransitionModel,
     configure_style,
     fixed_vars_caption,
     label,
@@ -113,8 +114,8 @@ def plot_toy_stance_rates(params: ToyParams | None = None, title: str = "") -> F
     ax.set_title(
         title
         or label(
-            "Toy 전이모델: 전술별 득점·실점률 배수 (공격하면 더 넣지만 더 많이 먹힌다)",
-            "Toy Transition Model: Goal-Rate Multipliers by Stance",
+            "Toy 전이모델: 전술별 득점·실점률 배수 (5강 MDP p.29, 36: Transition Model)",
+            "Toy Transition Model: Goal-Rate Multipliers by Stance (Lec 5 MDP p.29, 36)",
         ),
         fontsize=11.5,
         fontweight="bold",
@@ -124,10 +125,11 @@ def plot_toy_stance_rates(params: ToyParams | None = None, title: str = "") -> F
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
 
+    goals_per_90 = p.base_rate * N_STEPS
     note = label(
-        f"기본 5분 기대 득점 λ_base = {p.base_rate:.3f} (90분 약 1.35골) | "
+        f"기본 5분 기대 득점 λ_base = {p.base_rate:.3f} (90분 약 {goals_per_90:.2f}골) | "
         "균형이 순득실 최대, 수비/공격은 점수·시간에 따라 유리",
-        f"Base 5-min rate λ_base = {p.base_rate:.3f} (~1.35 goals/90') | "
+        f"Base 5-min rate λ_base = {p.base_rate:.3f} (~{goals_per_90:.2f} goals/90') | "
         "Balanced maximizes net goal diff",
     )
     fig.text(0.5, 0.01, note, ha="center", va="bottom", fontsize=8.5, color="#4A5568")
@@ -338,8 +340,8 @@ def plot_q_values(
         fontsize=9.5,
     )
     suptitle = title or label(
-        "특정 경기 상황의 행동별 Q값 비교 (5강 MDP p.72, 76–77: Policy Extraction)",
-        "Action Q-Values in Key Match Situations (Lec 5 MDP: Policy Extraction)",
+        "특정 경기 상황의 행동별 Q값 비교 (5강 MDP p.76–77: Policy Extraction)",
+        "Action Q-Values in Key Match Situations (Lec 5 MDP p.76-77: Policy Extraction)",
     )
     fig.suptitle(suptitle, fontsize=12.5, fontweight="bold", y=0.99)
     fig.tight_layout(rect=(0.0, 0.02, 1.0, 0.87))
@@ -377,19 +379,22 @@ def compute_baseline_comparison(
     seed: int = 0,
 ) -> list[BaselineRow]:
     """Evaluate MDP optimal policy and all hand-written baselines (exact + Monte Carlo)."""
+    cached_model = (
+        model if isinstance(model, CachedTransitionModel) else CachedTransitionModel(model)
+    )
     s0 = initial_state()
     entries: list[tuple[str, str, float, Policy | object]] = [
         ("mdp", label("MDP 최적 정책", "MDP Optimal"), values[s0], policy)
     ]
     for key, fn in BASELINES.items():
-        exact = evaluate_policy(model, fn, scheme, sub_cost)[s0]
+        exact = evaluate_policy(cached_model, fn, scheme, sub_cost)[s0]
         name = label(BASELINE_KO[key], BASELINE_EN[key])
         entries.append((key, name, exact, fn))
 
     rows: list[BaselineRow] = []
     for key, name, exact, pol in entries:
         stats = evaluate_mc(
-            model,
+            cached_model,
             pol,  # type: ignore[arg-type]
             scheme,
             n_matches=n_matches,
@@ -519,7 +524,13 @@ def plot_baseline_comparison(
             )
 
     ax_wdl.set_yticks(y)
-    ax_wdl.set_yticklabels([f"(교체 {r.mc_stats.avg_subs:.1f}회)" for r in rows], fontsize=8.5)
+    ax_wdl.set_yticklabels(
+        [
+            label(f"(교체 {r.mc_stats.avg_subs:.1f}회)", f"({r.mc_stats.avg_subs:.1f} subs)")
+            for r in rows
+        ],
+        fontsize=8.5,
+    )
     ax_wdl.invert_yaxis()
     ax_wdl.set_xlim(0, 100)
     ax_wdl.set_xlabel(label("승 / 무 / 패 비율 (%)", "Win / Draw / Loss (%)"), fontsize=9.5)
@@ -554,14 +565,20 @@ def generate_interim_figures(
     out_dir: Path | None = None,
 ) -> list[Path]:
     """Generate all interim report figures and save them as PNGs."""
-    model = ToyTransitionModel()
+    raw_model = ToyTransitionModel()
+    model = CachedTransitionModel(raw_model)
     v_league, pi_league = solve(model, RewardScheme.LEAGUE, sub_cost=sub_cost)
     _, pi_knockout = solve(model, RewardScheme.KNOCKOUT, sub_cost=sub_cost)
 
     paths: list[Path] = []
     paths.append(save(plot_mdp_diagram(), "mdp_diagram", out_dir=out_dir, close=True))
     paths.append(
-        save(plot_toy_stance_rates(model.params), "toy_stance_rates", out_dir=out_dir, close=True)
+        save(
+            plot_toy_stance_rates(raw_model.params),
+            "toy_stance_rates",
+            out_dir=out_dir,
+            close=True,
+        )
     )
 
     snaps = backward_snapshots(model, RewardScheme.LEAGUE, sub_cost=sub_cost)
@@ -578,8 +595,9 @@ def generate_interim_figures(
             plot_values(
                 v_league,
                 title=label(
-                    f"리그전 상태 가치 V*(t, 점수차) (sub_cost={sub_cost}) — 5강 MDP",
-                    f"League State Value V*(t, score diff) (sub_cost={sub_cost}) — Lec 5 MDP",
+                    f"리그전 상태 가치 V*(t, 점수차) (sub_cost={sub_cost}) — 5강 MDP p.47–49",
+                    f"League State Value V*(t, score diff) (sub_cost={sub_cost}) "
+                    "— Lec 5 MDP p.47-49",
                 ),
                 vmin=0.0,
                 vmax=3.0,
@@ -597,8 +615,8 @@ def generate_interim_figures(
                     label("토너먼트 (승 1 / 무 0.5 / 패 0)", "Knockout (1 / 0.5 / 0)"): pi_knockout,
                 },
                 title=label(
-                    f"리그전 vs 토너먼트 최적 정책 비교 (sub_cost={sub_cost}) — 5강 MDP",
-                    f"League vs Knockout Optimal Policy (sub_cost={sub_cost}) — Lec 5 MDP",
+                    f"리그전 vs 토너먼트 최적 정책 비교 (sub_cost={sub_cost}) — 5강 MDP p.31–32",
+                    f"League vs Knockout Optimal Policy (sub_cost={sub_cost}) — Lec 5 MDP p.31-32",
                 ),
             ),
             "policy_compare",
@@ -635,12 +653,48 @@ def generate_interim_figures(
     return paths
 
 
+def generate_all_figures(
+    *,
+    sub_cost: float = 0.02,
+    n_matches: int = 10_000,
+    seed: int = 0,
+    out_dir: Path | None = None,
+) -> list[Path]:
+    """Regenerate every presentation PNG cleanly across all viz modules without overlap."""
+    from soccer_coach.viz.causal_graph import generate_causal_figures
+    from soccer_coach.viz.data_model import generate_data_model_figures
+    from soccer_coach.viz.learning import generate_learning_figures
+    from soccer_coach.viz.policy_heatmap import generate_policy_figures
+    from soccer_coach.viz.robustness import generate_robustness_figures
+
+    seen: dict[Path, Path] = {}
+    for batch in (
+        generate_policy_figures(sub_cost=sub_cost, out_dir=out_dir),
+        generate_interim_figures(
+            sub_cost=sub_cost, n_matches=n_matches, seed=seed, out_dir=out_dir
+        ),
+        generate_data_model_figures(sub_cost=sub_cost, out_dir=out_dir),
+        generate_robustness_figures(out_dir=out_dir),
+        generate_causal_figures(out_dir=out_dir),
+        generate_learning_figures(sub_cost=sub_cost, out_dir=out_dir),
+    ):
+        for p in batch:
+            seen[p] = p
+    return list(seen.values())
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Generate report figures for AI Soccer Coach.")
-    parser.add_argument(
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument(
         "--interim",
         action="store_true",
-        help="Generate all interim report figures.",
+        help="Generate interim report figures (default when no mode flag is passed).",
+    )
+    group.add_argument(
+        "--all",
+        action="store_true",
+        help="Regenerate every presentation figure across all viz modules.",
     )
     parser.add_argument("--sub-cost", type=float, default=0.02, help="Substitution cost.")
     parser.add_argument("--n-matches", type=int, default=10_000, help="MC matches for baselines.")
@@ -648,15 +702,22 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--out-dir", type=Path, default=None, help="Output directory for PNGs.")
     args = parser.parse_args(argv)
 
-    if args.interim or True:
+    if args.all:
+        paths = generate_all_figures(
+            sub_cost=args.sub_cost,
+            n_matches=args.n_matches,
+            seed=args.seed,
+            out_dir=args.out_dir,
+        )
+    else:
         paths = generate_interim_figures(
             sub_cost=args.sub_cost,
             n_matches=args.n_matches,
             seed=args.seed,
             out_dir=args.out_dir,
         )
-        for p in paths:
-            print(f"saved: {p}")
+    for p in paths:
+        print(f"saved: {p}")
 
 
 if __name__ == "__main__":

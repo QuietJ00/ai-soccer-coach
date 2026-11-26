@@ -7,7 +7,7 @@
 
 ## 1. 문제 정의: 축구의 교체·전술은 순차적 의사결정이다
 
-**강의 개념:** 5강 MDP (p.12–13) 순차적 의사결정과 Decision Network
+**강의 개념:** 5강 MDP (p.13–14, 29) 순차적 의사결정과 Decision Network
 
 ![리그전 최적 정책 히트맵 미리보기](figures/policy_league.png)
 
@@ -24,7 +24,7 @@ Note:
 
 ## 2. MDP 정식화: 상태 5변수 · 행동 12개 · 5분 전이 · 승점 보상
 
-**강의 개념:** 5강 MDP (p.12–13) Decision Network (State · Action · Transition · Reward)
+**강의 개념:** 5강 MDP (p.13–14, 29) Decision Network (State · Action · Transition · Reward)
 
 ![AI 축구 코치 MDP 구조도](figures/mdp_diagram.png)
 
@@ -41,7 +41,7 @@ Note:
 
 ## 3. Toy 전이모델: 전술별 득점·실점 트레이드오프
 
-**강의 개념:** 5강 MDP (p.12–13) Transition Model · 3강 Bayes Net 조건부 독립 분해
+**강의 개념:** 5강 MDP (p.29, 36) Transition Model · 3강 Bayes Net (1) p.34–43 조건부 독립 분해
 
 ![Toy 전이모델 전술별 득점·실점률 배수](figures/toy_stance_rates.png)
 
@@ -76,7 +76,7 @@ Note:
 
 ## 5. 최적 정책 히트맵 & Policy Extraction: 보상과 상황별 Q값
 
-**강의 개념:** 5강 MDP (p.27–32, 72, 76–77) Grid World 최적 정책 · Living Reward · Policy Extraction
+**강의 개념:** 5강 MDP (p.27–32, 76–77) Grid World 최적 정책 · Living Reward · Policy Extraction
 
 ![리그전 vs 토너먼트 최적 정책 비교](figures/policy_compare.png)
 ![70분 0:1 및 80분 1:0 상황별 Q값 막대그래프](figures/q_values_examples.png)
@@ -112,7 +112,7 @@ Note:
 
 ## 7. 학습 코치: Model-Based vs DQN · 온라인 일반화와 과적합
 
-**강의 개념:** 7강 Deep Learning 신경망 학습 곡선 · 6강 ML (p.33, 58) Held-Out 일반화와 과적합
+**강의 개념:** 7강 Deep Learning (p.43–45) 신경망 학습 곡선 · 6강 ML (p.33, 58) Held-Out 일반화와 과적합
 
 ![Model-Based vs DQN 학습 곡선 및 최적 정책 일치율](figures/learning_model_vs_dqn.png)
 ![랜덤 상대 학습 vs 단일 상대 반복 학습의 과적합 곡선](figures/overfitting_curve.png)
@@ -130,25 +130,25 @@ Note:
 
 ## 8. 데이터 기반 모델 (StatsBomb): 추정 계수와 관측 교란
 
-**강의 개념:** 3강 Bayes Net 분해 · 6강 ML (p.33–36) Poisson MLE, Laplace Smoothing, Held-Out/Test 평가
+**강의 개념:** 3강 Bayes Net ((1) p.34–43, (2) p.13, 17, 21–22) 분해·교란 · 6강 ML (p.33–36, 38) Poisson MLE, Laplace Smoothing, Held-Out/Test 평가
 
 ![StatsBomb 데이터 모델 추정 계수 및 95% 신뢰구간](figures/data_coefficients.png)
 ![테스트셋 평균 득점 로그우도 비교](figures/data_model_fit.png)
 
 - StatsBomb Open Data 230경기(train 161 / held-out 34 / test 35)로 Poisson MLE(target=xg, L2=10.0)와 Laplace smoothing(k=0.1) 전이모델을 추정했다.
 - 테스트셋(35경기) 평균 득점 로그우도: constant -0.47806, data -0.47876(Δ=-0.00071), toy -0.47908, state_only -0.48030, hybrid -0.47821.
-- 관측 교란(Confounding): 수비 전술의 득점률 배수가 ×1.42 (95% CI [1.10, 1.79])로 추정되어 강팀·리드 상황의 역습 효과가 섞이며 인과적 전술 효과로 해석할 수 없다.
+- 관측 교란(Confounding): 수비 전술 득점 배수 ×1.42 (95% CI [1.10, 1.79])·공격 전술 실점 배수 ×0.87처럼 직관과 반대되는 계수가 추정된다. 이는 `전술←실제 점수 차→득점` 및 `전술←실제 점수 차←팀 실력→득점` 뒷문 경로와 ±2 클리핑 잔여 교란 때문이므로 인과적 전술 효과로 해석할 수 없다.
 
 Note:
 - Toy 가정을 넘어 실제 StatsBomb 경기 데이터로 전이모델을 학습한 결과입니다.
 - 6강 p.33–36의 원칙대로 train/held-out/test를 경기 단위로 분리했고, 희소한 상태 전이에는 Laplace smoothing을 적용했습니다.
-- 중요한 발견은 수비 전술 시 득점률이 오히려 높게 추정되는 관측 교란입니다. 이 때문에 데이터 모델의 정책을 맹신하면 위험해집니다.
+- 핵심 발견은 수비 전술 득점 ×1.42·공격 전술 실점 ×0.87 같은 관측 교란입니다. 관측되지 않은 팀 실력과 ±2 클리핑된 점수 차가 뒷문 경로를 열어 두므로 (보조 그림: `causal_graph.png`, `causal_confounding_evidence.png`), 데이터 모델 정책을 맹신하면 Toy 평가에서 큰 regret(0.462)을 겪습니다.
 
 ---
 
 ## 9. 모델 불확실성과 강건 정책: Max-Min과 Minimax Regret
 
-**강의 개념:** 2강 Game (최악값 기준 Max-Min / Minimax Regret) · 5강 MDP 모델 불확실성
+**강의 개념:** 2강 Game (p.52 최악값 vs 기대값 · Max-Min / Minimax Regret) · 5강 MDP 모델 불확실성
 
 ![혼합 가중치 w_toy에 따른 평가 모델별 기대 승점 및 최악값 곡선](figures/robust_tradeoff.png)
 ![정책별 최대 Regret 비교 막대그래프](figures/robust_regret.png)
@@ -166,13 +166,13 @@ Note:
 
 ## 10. 한계와 다음 단계: 인과 추정 · 상태 확장 · 실시간 시연
 
-**강의 개념:** 6강 ML (p.33, 58) 모델 오지정 · 오차 분석(Error Analysis)과 확장 방향
+**강의 개념:** 6강 ML (p.33, 38, 58) 모델 오지정 · 오차 분석(Error Analysis)과 확장 방향
 
 ![정책 × 평가 모델 교차 평가 히트맵](figures/data_cross_eval.png)
 ![벤치마크 40팀별 Oracle 대비 기대 승점 격차](figures/opponent_performance.png)
 
 - 핵심 한계: (1) 관측 데이터의 전술 교란으로 인한 모델 오지정 위험 (예: π*_data를 Toy에서 평가하면 0.916점으로 급락), (2) 점수차 ±2 클리핑과 팀 단위 체력 추상화.
-- 상대별 오차 분석(40팀 벤치마크): Oracle 대비 평균 격차는 기본 MDP 0.021, 고정 규칙 0.131, OnlineCoach 0.181점으로 극단적 역습·밀집수비 상대에서 개선 여지가 크다.
+- 상대별 오차 분석(40팀 벤치마크): Oracle 대비 평균 격차는 기본 MDP 0.021, 고정 규칙 0.131, OnlineCoach 0.181점으로 지면 압박이 강한 상대(예: T37·T25)에서 개선 여지가 크다.
 - 최종 발표 계획: (1) 경기 내내 참 모델이 고정된 베이지안/POMDP 관점 비교, (2) 선수 포지션·상대 전력 반영 확장, (3) 실시간 경기장 데모(`sim.live`) 시연.
 
 Note:

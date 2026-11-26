@@ -38,6 +38,7 @@ from soccer_coach.viz.style import (
     STANCE_SHORT,
     STANCE_TEXT_COLORS,
     SUB_SYMBOLS,
+    CachedTransitionModel,
     configure_style,
     fixed_vars_caption,
     label,
@@ -364,7 +365,7 @@ def generate_policy_figures(
     out_dir: Path | None = None,
 ) -> list[Path]:
     """Solve toy model for LEAGUE & KNOCKOUT and export the 4 standard heatmap PNGs."""
-    model = ToyTransitionModel()
+    model = CachedTransitionModel(ToyTransitionModel())
     v_league, pi_league = solve(model, RewardScheme.LEAGUE, sub_cost=sub_cost)
     _, pi_knockout = solve(model, RewardScheme.KNOCKOUT, sub_cost=sub_cost)
 
@@ -372,8 +373,8 @@ def generate_policy_figures(
     fig1 = plot_policy(
         pi_league,
         title=label(
-            f"리그전(3/1/0) 최적 정책 히트맵 (sub_cost={sub_cost}) — 5강 MDP: 최적 정책",
-            f"League (3/1/0) Optimal Policy Heatmap (sub_cost={sub_cost}) — Lec 5 MDP",
+            f"리그전(3/1/0) 최적 정책 히트맵 (sub_cost={sub_cost}) — 5강 MDP p.27–32",
+            f"League (3/1/0) Optimal Policy Heatmap (sub_cost={sub_cost}) — Lec 5 MDP p.27-32",
         ),
     )
     outputs.append(save(fig1, "policy_league", out_dir=out_dir, close=True))
@@ -381,8 +382,8 @@ def generate_policy_figures(
     fig2 = plot_policy(
         pi_knockout,
         title=label(
-            f"토너먼트(1/0.5/0) 최적 정책 히트맵 (sub_cost={sub_cost}) — 5강 MDP: 최적 정책",
-            f"Knockout (1/0.5/0) Optimal Policy Heatmap (sub_cost={sub_cost}) — Lec 5 MDP",
+            f"토너먼트(1/0.5/0) 최적 정책 히트맵 (sub_cost={sub_cost}) — 5강 MDP p.27–32",
+            f"Knockout (1/0.5/0) Optimal Policy Heatmap (sub_cost={sub_cost}) — Lec 5 MDP p.27-32",
         ),
     )
     outputs.append(save(fig2, "policy_knockout", out_dir=out_dir, close=True))
@@ -393,8 +394,8 @@ def generate_policy_figures(
             label("토너먼트 (승 1 / 무 0.5 / 패 0)", "Knockout (1 / 0.5 / 0)"): pi_knockout,
         },
         title=label(
-            f"리그전 vs 토너먼트 최적 정책 비교 (sub_cost={sub_cost}) — 5강 MDP: 보상과 정책",
-            f"League vs Knockout Optimal Policy (sub_cost={sub_cost}) — Lec 5 MDP",
+            f"리그전 vs 토너먼트 최적 정책 비교 (sub_cost={sub_cost}) — 5강 MDP p.31–32",
+            f"League vs Knockout Optimal Policy (sub_cost={sub_cost}) — Lec 5 MDP p.31-32",
         ),
     )
     outputs.append(save(fig3, "policy_compare", out_dir=out_dir, close=True))
@@ -402,8 +403,8 @@ def generate_policy_figures(
     fig4 = plot_values(
         v_league,
         title=label(
-            f"리그전 상태 가치 V*(t, 점수차) (sub_cost={sub_cost}) — 5강 MDP: Value Iteration",
-            f"League State Value V*(t, score diff) (sub_cost={sub_cost}) — Lec 5 MDP",
+            f"리그전 상태 가치 V*(t, 점수차) (sub_cost={sub_cost}) — 5강 MDP p.47–49",
+            f"League State Value V*(t, score diff) (sub_cost={sub_cost}) — Lec 5 MDP p.47-49",
         ),
         vmin=0.0,
         vmax=3.0,

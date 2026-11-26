@@ -11,9 +11,8 @@ All plot_* functions are pure functions taking loaded table rows and returning m
 from __future__ import annotations
 
 import argparse
-import csv
+import functools
 import math
-import random
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
@@ -24,336 +23,51 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from soccer_coach.mdp.reward import RewardScheme
-from soccer_coach.mdp.spaces import Action, Stance, State, initial_state
+from soccer_coach.mdp.spaces import Policy, Stance
 from soccer_coach.mdp.toy_model import ToyTransitionModel
-from soccer_coach.sim.baselines import BASELINES, chase_or_protect
-from soccer_coach.sim.benchmark import Benchmark, policy_index_of
-from soccer_coach.sim.demo import short
-from soccer_coach.sim.opponents import random_opponent
-from soccer_coach.sim.simulate import evaluate_mc, simulate_match
-from soccer_coach.solver.dqn import ACTION_INDEX, ACTIONS, TrainConfig, train_dqn
-from soccer_coach.solver.learned_model import (
-    ModelBasedConfig,
-    greedy_index,
-    kickoff_value,
-    plan_tensor,
-    toy_probs,
-    train_model_based,
+from soccer_coach.solver.value_iteration import solve
+from soccer_coach.viz.data_model import plot_data_vs_toy_policy
+from soccer_coach.viz.learning_compute import (
+    CHOICE_REF_LABELS,
+    SUB_COSTS,
+    compute_all_data,
 )
-from soccer_coach.solver.online import REFERENCE_STATES, OnlineCoach
-from soccer_coach.solver.value_iteration import evaluate_policy, solve
-from soccer_coach.viz.policy_heatmap import plot_policy_comparison
-from soccer_coach.viz.style import DATA_DIR, configure_style, label, save
+from soccer_coach.viz.style import (
+    DATA_DIR,
+    configure_style,
+    label,
+    read_csv_rows,
+    save,
+    write_csv_rows,
+)
 
 Row = dict[str, str]
-CHOICE_REF_LABELS: tuple[str, ...] = ("60' 0:1 교체3", "75' 1:0 교체2")
-SUB_COSTS: tuple[float, ...] = (0.0, 0.01, 0.02, 0.05, 0.10)
+__all__ = [
+    "CHOICE_REF_LABELS",
+    "SUB_COSTS",
+    "Row",
+    "compute_all_data",
+    "generate_learning_figures",
+    "main",
+    "plot_belief_probs",
+    "plot_choice_probs",
+    "plot_data_vs_toy_if_available",
+    "plot_model_vs_dqn",
+    "plot_online_learning",
+    "plot_opponent_performance",
+    "plot_overfitting_curve",
+    "plot_sub_cost_sensitivity",
+    "read_csv",
+    "write_csv",
+]
 
 
 def write_csv(path: Path, fieldnames: Sequence[str], rows: Sequence[Mapping[str, object]]) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=fieldnames)
-        writer.writeheader()
-        for row in rows:
-            writer.writerow(row)
-    return path
+    return write_csv_rows(path, fieldnames, rows)
 
 
 def read_csv(path: Path) -> list[Row]:
-    with path.open("r", newline="", encoding="utf-8") as fh:
-        return list(csv.DictReader(fh))
-
-
-def _true_outcome_probs(
-    model: ToyTransitionModel, state: State, action: Action
-) -> tuple[float, float]:
-    lam_us, lam_them = model.goal_rates(state, action)
-    p_us = 1.0 - math.exp(-lam_us)
-    p_them = 1.0 - math.exp(-lam_them)
-    return p_us * (1.0 - p_them), (1.0 - p_us) * p_them
-
-
-# ---------------------------------------------------------------------------
-# Compute pipeline (slow: saves CSVs to docs/presentation/data/)
-# ---------------------------------------------------------------------------
-
-
-def compute_all_data(
-    *,
-    data_dir: Path | None = None,
-    sub_cost: float = 0.02,
-    online_matches: int = 400,
-    eval_every: int = 20,
-    mb_rounds: int = 8,
-    mb_matches_per_round: int = 2500,
-    mb_fit_steps: int = 4000,
-    dqn_episodes: int = 20_000,
-    dqn_eval_every: int = 2_500,
-    sub_cost_mc_matches: int = 5_000,
-    seed: int = 0,
-) -> dict[str, Path]:
-    """Compute all learning curves & coach evaluations and persist them as CSV files."""
-    out_dir = data_dir if data_dir is not None else DATA_DIR
-    out_dir.mkdir(parents=True, exist_ok=True)
-    scheme = RewardScheme.LEAGUE
-    env = ToyTransitionModel()
-    s0 = initial_state()
-    opt_values, optimal = solve(env, scheme, sub_cost=sub_cost)
-    opt_val = opt_values[s0]
-    best_baseline_val = max(
-        evaluate_policy(env, fn, scheme, sub_cost=sub_cost)[s0] for fn in BASELINES.values()
-    )
-
-    saved: dict[str, Path] = {}
-
-    # 1. Model-based vs DQN learning curve
-    t0 = time.perf_counter()
-    print("[1/5] Training model-based & DQN coaches...")
-    mb_res = train_model_based(
-        env,
-        scheme,
-        ModelBasedConfig(
-            rounds=mb_rounds,
-            matches_per_round=mb_matches_per_round,
-            fit_steps=mb_fit_steps,
-            sub_cost=sub_cost,
-            seed=seed,
-        ),
-        optimal=optimal,
-    )
-    dqn_res = train_dqn(
-        env,
-        scheme,
-        TrainConfig(
-            episodes=dqn_episodes,
-            eval_every=dqn_eval_every,
-            sub_cost=sub_cost,
-            seed=seed,
-        ),
-        optimal=optimal,
-    )
-    mv_rows: list[dict[str, object]] = []
-    for method_name, curve in (("model_based", mb_res.curve), ("dqn", dqn_res.curve)):
-        for pt in curve:
-            mv_rows.append(
-                {
-                    "method": method_name,
-                    "episodes": pt.episodes,
-                    "value": f"{pt.value:.6f}",
-                    "agreement": f"{pt.agreement:.6f}",
-                    "loss": f"{pt.loss:.6f}",
-                    "epsilon": f"{pt.epsilon:.4f}",
-                }
-            )
-    saved["model_vs_dqn"] = write_csv(
-        out_dir / "model_vs_dqn.csv",
-        ["method", "episodes", "value", "agreement", "loss", "epsilon"],
-        mv_rows,
-    )
-    print(f"    done in {time.perf_counter() - t0:.1f}s")
-
-    # 2, 3, 4, 5. OnlineCoach (random opponents vs same-seed overfitting + beliefs + choices)
-    t0 = time.perf_counter()
-    print(f"[2/5] Running OnlineCoach ({online_matches} matches, random vs same-seed)...")
-    bench = Benchmark(scheme, sub_cost=sub_cost, n=40, seed=2024)
-    oracle_val = bench.oracle()
-    nominal_val = bench.nominal()
-    fixed_rule_idx = policy_index_of(chase_or_protect)
-    fixed_rule_val = bench.value(fixed_rule_idx)
-
-    rand_coach = OnlineCoach(scheme=scheme, sub_cost=sub_cost)
-    same_coach = OnlineCoach(scheme=scheme, sub_cost=sub_cost)
-    untrained_val = bench.value(rand_coach.policy_index())
-
-    fixed_opp = random_opponent(random.Random(7))
-    fixed_opp_model = ToyTransitionModel(fixed_opp.params())
-    fixed_opp_probs = toy_probs(fixed_opp_model)
-
-    opp_rng = random.Random(seed + 101)
-    belief_stages = sorted({0, 10, min(100, online_matches), online_matches})
-    belief_stage_set = set(belief_stages)
-    choice_steps = sorted({0, 10, *range(0, online_matches + 1, eval_every), online_matches})
-    choice_step_set = set(choice_steps)
-
-    online_rows: list[dict[str, object]] = []
-    overfit_rows: list[dict[str, object]] = []
-    belief_rows: list[dict[str, object]] = []
-    choice_rows: list[dict[str, object]] = []
-
-    def _record_belief(m: int) -> None:
-        for state_lbl, st in REFERENCE_STATES:
-            best_a = rand_coach.choices(st)[0].action
-            p_sc, p_co = rand_coach.outcome_probs(st, best_a)
-            true_sc, true_co = _true_outcome_probs(env, st, optimal[st])
-            belief_rows.append(
-                {
-                    "state_label": state_lbl,
-                    "stage": m,
-                    "p_score": f"{p_sc:.6f}",
-                    "p_concede": f"{p_co:.6f}",
-                    "true_p_score": f"{true_sc:.6f}",
-                    "true_p_concede": f"{true_co:.6f}",
-                }
-            )
-
-    def _record_choices(m: int) -> None:
-        for state_lbl, st in REFERENCE_STATES:
-            if state_lbl not in CHOICE_REF_LABELS:
-                continue
-            prob_by_action = {c.action: c.probability for c in rand_coach.choices(st)}
-            for a in ACTIONS:
-                choice_rows.append(
-                    {
-                        "state_label": state_lbl,
-                        "matches": m,
-                        "action_idx": ACTION_INDEX[a],
-                        "action_short": short(a),
-                        "stance": int(a.stance),
-                        "probability": f"{prob_by_action.get(a, 0.0):.6f}",
-                    }
-                )
-
-    def _record_eval(m: int) -> None:
-        r_val = bench.value(rand_coach.policy_index())
-        s_idx = same_coach.policy_index()
-        s_val = bench.value(s_idx)
-        s_train = kickoff_value(plan_tensor(fixed_opp_probs, scheme, sub_cost, s_idx), s_idx)
-        online_rows.append(
-            {
-                "matches": m,
-                "heldout_value": f"{r_val:.6f}",
-                "epsilon": f"{rand_coach.epsilon:.4f}",
-            }
-        )
-        overfit_rows.append(
-            {
-                "matches": m,
-                "random_heldout": f"{r_val:.6f}",
-                "same_heldout": f"{s_val:.6f}",
-                "same_train_opp": f"{s_train:.6f}",
-            }
-        )
-
-    _record_eval(0)
-    _record_belief(0)
-    _record_choices(0)
-
-    for m in range(1, online_matches + 1):
-        opp = random_opponent(opp_rng)
-        rand_coach.start_match(seed + m)
-        traj_r = simulate_match(
-            ToyTransitionModel(opp.params()), rand_coach.act, random.Random(seed + m)
-        )
-        rand_coach.learn(traj_r)
-
-        same_coach.start_match(7)
-        traj_s = simulate_match(fixed_opp_model, same_coach.act, random.Random(7))
-        same_coach.learn(traj_s)
-
-        if m % eval_every == 0 or m == online_matches:
-            _record_eval(m)
-        if m in belief_stage_set:
-            _record_belief(m)
-        if m in choice_step_set:
-            _record_choices(m)
-
-    saved["online_learning"] = write_csv(
-        out_dir / "online_learning.csv",
-        ["matches", "heldout_value", "epsilon"],
-        online_rows,
-    )
-    saved["overfitting"] = write_csv(
-        out_dir / "overfitting.csv",
-        ["matches", "random_heldout", "same_heldout", "same_train_opp"],
-        overfit_rows,
-    )
-    saved["belief_probs"] = write_csv(
-        out_dir / "belief_probs.csv",
-        ["state_label", "stage", "p_score", "p_concede", "true_p_score", "true_p_concede"],
-        belief_rows,
-    )
-    saved["choice_probs"] = write_csv(
-        out_dir / "choice_probs.csv",
-        ["state_label", "matches", "action_idx", "action_short", "stance", "probability"],
-        choice_rows,
-    )
-    print(f"    done in {time.perf_counter() - t0:.1f}s")
-
-    # 6. Per-opponent 40-team gap breakdown
-    t0 = time.perf_counter()
-    print("[3/5] Evaluating 40 benchmark opponents...")
-    nominal_idx = greedy_index(plan_tensor(toy_probs(env), scheme, sub_cost))
-    online_idx = rand_coach.policy_index()
-    opp_rows: list[dict[str, object]] = []
-    for idx, (opp, probs) in enumerate(zip(bench.opponents, bench.probs, strict=True)):
-        v_ora = kickoff_value(plan_tensor(probs, scheme, sub_cost))
-        v_nom = kickoff_value(plan_tensor(probs, scheme, sub_cost, nominal_idx), nominal_idx)
-        v_onl = kickoff_value(plan_tensor(probs, scheme, sub_cost, online_idx), online_idx)
-        v_fix = kickoff_value(plan_tensor(probs, scheme, sub_cost, fixed_rule_idx), fixed_rule_idx)
-        opp_rows.append(
-            {
-                "opponent_id": idx + 1,
-                "oracle": f"{v_ora:.6f}",
-                "nominal": f"{v_nom:.6f}",
-                "online": f"{v_onl:.6f}",
-                "fixed_rule": f"{v_fix:.6f}",
-                "gap_nominal": f"{v_ora - v_nom:.6f}",
-                "gap_online": f"{v_ora - v_onl:.6f}",
-                "gap_fixed_rule": f"{v_ora - v_fix:.6f}",
-                "description": opp.describe(),
-            }
-        )
-    saved["opponent_performance"] = write_csv(
-        out_dir / "opponent_performance.csv",
-        [
-            "opponent_id",
-            "oracle",
-            "nominal",
-            "online",
-            "fixed_rule",
-            "gap_nominal",
-            "gap_online",
-            "gap_fixed_rule",
-            "description",
-        ],
-        opp_rows,
-    )
-    print(f"    done in {time.perf_counter() - t0:.1f}s")
-
-    # 7. sub_cost sensitivity
-    t0 = time.perf_counter()
-    print("[4/5] Computing sub_cost sensitivity...")
-    sc_rows: list[dict[str, object]] = []
-    for c in SUB_COSTS:
-        vals_c, pol_c = solve(env, scheme, sub_cost=c)
-        mc_c = evaluate_mc(env, pol_c, scheme, n_matches=sub_cost_mc_matches, seed=seed, sub_cost=c)
-        sc_rows.append(
-            {
-                "sub_cost": f"{c:.3f}",
-                "expected_points": f"{vals_c[s0]:.6f}",
-                "avg_subs": f"{mc_c.avg_subs:.4f}",
-            }
-        )
-    saved["sub_cost_sensitivity"] = write_csv(
-        out_dir / "sub_cost_sensitivity.csv",
-        ["sub_cost", "expected_points", "avg_subs"],
-        sc_rows,
-    )
-    print(f"    done in {time.perf_counter() - t0:.1f}s")
-
-    # Reference metrics
-    print("[5/5] Saving reference metrics...")
-    ref_rows = [
-        {"metric": "optimal_league", "value": f"{opt_val:.6f}"},
-        {"metric": "best_baseline_league", "value": f"{best_baseline_val:.6f}"},
-        {"metric": "bench_untrained", "value": f"{untrained_val:.6f}"},
-        {"metric": "bench_fixed_rule", "value": f"{fixed_rule_val:.6f}"},
-        {"metric": "bench_nominal", "value": f"{nominal_val:.6f}"},
-        {"metric": "bench_oracle", "value": f"{oracle_val:.6f}"},
-    ]
-    saved["references"] = write_csv(out_dir / "references.csv", ["metric", "value"], ref_rows)
-    return saved
+    return read_csv_rows(path)
 
 
 # ---------------------------------------------------------------------------
@@ -441,8 +155,8 @@ def plot_model_vs_dqn(
     fig.suptitle(
         title
         or label(
-            "Model-Based vs DQN 학습 곡선 비교 (7강 Deep Learning)",
-            "Model-Based vs DQN Learning Curves (Lec 7 Deep Learning)",
+            "Model-Based vs DQN 학습 곡선 비교 (7강 Deep Learning p.43–45)",
+            "Model-Based vs DQN Learning Curves (Lec 7 Deep Learning p.43-45)",
         ),
         fontsize=12.5,
         fontweight="bold",
@@ -506,8 +220,8 @@ def plot_online_learning(
     ax.set_title(
         title
         or label(
-            "랜덤 상대와 경기마다 배우는 코치의 일반화 실력 (6강 ML: Held-Out 평가)",
-            "Online Coach Generalization vs 40 Unseen Opponents (Lec 6 ML: Held-Out Eval)",
+            "랜덤 상대와 경기마다 배우는 코치의 일반화 실력 (6강 ML p.33: Held-Out 평가)",
+            "Online Coach Generalization vs 40 Unseen Opponents (Lec 6 ML p.33: Held-Out Eval)",
         ),
         fontsize=11.5,
         fontweight="bold",
@@ -588,9 +302,10 @@ def plot_overfitting_curve(rows: Sequence[Row], *, title: str = "") -> Figure:
     ax.spines["right"].set_visible(False)
 
     note = label(
-        "같은 상대·seed만 반복하면 훈련 상대에 대한 성적은 오르지만 "
-        "처음 보는 상대에 대한 일반 실력은 떨어진다.",
-        "Replaying one seed boosts training-opponent score while hurting held-out generalization.",
+        "같은 상대·seed만 반복하면 단일 경기 궤적에 과적합되어 처음 보는 40팀에 대한 "
+        "일반화 실력이 정체되는 반면, 랜덤 상대 학습은 일반화 실력이 상승한다.",
+        "Replaying one seed overfits to a single trajectory and stalls held-out generalization, "
+        "whereas training against random opponents improves it.",
     )
     fig.text(0.5, 0.01, note, ha="center", va="bottom", fontsize=8.8, color="#4A5568")
     fig.tight_layout(rect=(0.0, 0.06, 1.0, 1.0))
@@ -758,8 +473,9 @@ def plot_choice_probs(rows: Sequence[Row], *, title: str = "") -> Figure:
     fig.suptitle(
         title
         or label(
-            "경기 수에 따른 12개 결정 선택 확률 변화 (균등 탐색 → 최선 행동 집중)",
-            "Action Selection Probability Convergence Across 12 Actions",
+            "경기 수에 따른 12개 결정 선택 확률 변화 (5강 MDP p.109–111 · 6강 ML 탐색→활용)",
+            "Action Selection Probability Convergence Across 12 Actions "
+            "(Lec 5 MDP p.109-111 · Lec 6 ML)",
         ),
         fontsize=12.2,
         fontweight="bold",
@@ -832,8 +548,10 @@ def plot_opponent_performance(rows: Sequence[Row], *, title: str = "") -> Figure
     ax.set_title(
         title
         or label(
-            "상대별 성능 분석: 40개 벤치마크 팀별 (Oracle − 코치) 기대 승점 격차",
-            "Per-Opponent Performance Gap vs Oracle Across 40 Benchmark Teams",
+            "상대별 성능 분석: 40개 벤치마크 팀별 (Oracle − 코치) 격차 "
+            "(6강 ML p.33, 38: Held-Out 오차 분석)",
+            "Per-Opponent Gap vs Oracle Across 40 Benchmark Teams "
+            "(Lec 6 ML p.33, 38: Error Analysis)",
         ),
         fontsize=11.8,
         fontweight="bold",
@@ -904,8 +622,9 @@ def plot_sub_cost_sensitivity(rows: Sequence[Row], *, title: str = "") -> Figure
     fig.suptitle(
         title
         or label(
-            "교체 비용(sub_cost) 민감도 분석 (5강 Living Reward / 6강 Hyperparameter)",
-            "Substitution Cost (sub_cost) Sensitivity (Lec 5 Living Reward / Lec 6 Hyperparameter)",
+            "교체 비용(sub_cost) 민감도 분석 (5강 MDP p.32 Living Reward · 6강 ML p.36)",
+            "Substitution Cost (sub_cost) Sensitivity "
+            "(Lec 5 MDP p.32 Living Reward · Lec 6 ML p.36)",
         ),
         fontsize=12.2,
         fontweight="bold",
@@ -915,32 +634,32 @@ def plot_sub_cost_sensitivity(rows: Sequence[Row], *, title: str = "") -> Figure
     return fig
 
 
+@functools.lru_cache(maxsize=4)
+def _cached_toy_and_data_policies(sub_cost: float) -> tuple[Policy, Policy] | None:
+    try:
+        from soccer_coach.data.transition_model import DataTransitionModel
+
+        data_model = DataTransitionModel.load()
+    except (ImportError, FileNotFoundError, AttributeError):
+        return None
+    _, pi_toy = solve(ToyTransitionModel(), RewardScheme.LEAGUE, sub_cost=sub_cost)
+    _, pi_data = solve(data_model, RewardScheme.LEAGUE, sub_cost=sub_cost)
+    return pi_toy, pi_data
+
+
 def plot_data_vs_toy_if_available(
     *,
     sub_cost: float = 0.02,
     out_dir: Path | None = None,
 ) -> Path | None:
     """Optionally compare DataTransitionModel vs ToyTransitionModel when Codex's model is merged."""
-    try:
-        from soccer_coach.data.transition_model import DataTransitionModel  # type: ignore[import-not-found]
-
-        data_model = DataTransitionModel.load()
-    except (ImportError, FileNotFoundError, AttributeError):
+    solved = _cached_toy_and_data_policies(sub_cost)
+    if solved is None:
         print("[optional] DataTransitionModel not available yet — skipping data_vs_toy_policy.png")
         return None
 
-    _, pi_toy = solve(ToyTransitionModel(), RewardScheme.LEAGUE, sub_cost=sub_cost)
-    _, pi_data = solve(data_model, RewardScheme.LEAGUE, sub_cost=sub_cost)
-    fig = plot_policy_comparison(
-        {
-            label("Toy 모델 (손으로 정한 파라미터)", "Toy Model"): pi_toy,
-            label("StatsBomb 데이터 모델 (MLE)", "StatsBomb Data Model"): pi_data,
-        },
-        title=label(
-            "데이터 기반 전이모델 vs Toy 모델 최적 정책 비교 (3강 Bayes Net / 6강 MLE)",
-            "Data-Estimated vs Toy Transition Model Policy (Lec 3 Bayes Net / Lec 6 MLE)",
-        ),
-    )
+    pi_toy, pi_data = solved
+    fig = plot_data_vs_toy_policy(pi_toy, pi_data, sub_cost=sub_cost)
     return save(fig, "data_vs_toy_policy", out_dir=out_dir, close=True)
 
 

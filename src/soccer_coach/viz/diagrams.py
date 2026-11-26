@@ -1,7 +1,7 @@
 """MDP structure diagram (Decision Network) using matplotlib patches and arrows.
 
 Owner: antigravity.
-Lecture concept: 5. MDP (p.12-13) — Decision Network (State, Action, Transition, Utility/Reward).
+Lecture concept: 5. MDP (p.13-14 Decision Network, p.29 MDP definition).
 """
 
 from __future__ import annotations
@@ -122,8 +122,8 @@ def plot_mdp_diagram(title: str = "") -> Figure:
     ax.axis("off")
 
     resolved_title = title or label(
-        "AI 축구 코치 MDP 구조도 (5강 MDP p.12–13: Decision Network)",
-        "AI Soccer Coach MDP Structure (Lec 5 MDP p.12-13: Decision Network)",
+        "AI 축구 코치 MDP 구조도 (5강 MDP p.13–14, 29: Decision Network & MDP)",
+        "AI Soccer Coach MDP Structure (Lec 5 MDP p.13-14, 29: Decision Network & MDP)",
     )
     ax.text(0.5, 0.95, resolved_title, ha="center", va="center", fontsize=13, fontweight="bold")
 
