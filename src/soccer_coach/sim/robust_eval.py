@@ -39,7 +39,12 @@ from soccer_coach.sim.baselines import BASELINES
 from soccer_coach.sim.demo import BASELINE_KO, pad
 from soccer_coach.sim.models import MODEL_NAMES, load_model
 from soccer_coach.solver.mixture import MixtureModel
-from soccer_coach.solver.value_iteration import PolicyLike, evaluate_policy, solve
+from soccer_coach.solver.value_iteration import (
+    PolicyLike,
+    compile_model,
+    evaluate_policy,
+    solve,
+)
 
 RESULTS_DIR = Path(__file__).with_name("results")
 ROBUST_CSV = "robust_eval.csv"
@@ -90,6 +95,12 @@ class RobustEval:
         raise KeyError((policy, eval_model))
 
     def summary(self) -> list[PolicySummary]:
+        cached = self.__dict__.get("_summary")  # rows never change after construction
+        if cached is None:
+            cached = self.__dict__["_summary"] = self._summary()
+        return cached
+
+    def _summary(self) -> list[PolicySummary]:
         out = []
         for name in self.policies:
             rows = [r for r in self.rows if r.policy == name]
@@ -127,24 +138,37 @@ def robust_evaluate(
     if w_toys and not {"toy", "data"} <= models.keys():
         raise ValueError("mixture policies need both a 'toy' and a 'data' model")
     s0 = initial_state()
+    # every model is solved once and evaluated many times: enumerate its outcomes once
+    compiled = {name: compile_model(m) for name, m in models.items()}
 
+    optimal: dict[str, float] = {}
+    stars: dict[str, PolicyInfo] = {}
+    for name, model in compiled.items():
+        values, policy = solve(model, scheme, sub_cost=sub_cost)
+        stars[star_name(name)] = PolicyInfo(star_name(name), name, None, policy)
+        optimal[name] = values[s0]
     policies: dict[str, PolicyInfo] = {}
     for w in w_toys:
-        mix = MixtureModel([models["toy"], models["data"]], [w, 1.0 - w])
-        _, policy = solve(mix, scheme, sub_cost=sub_cost)
+        if w in (0.0, 1.0):  # a one-component mixture is that model exactly: reuse its pi*
+            policy = stars[star_name("toy" if w == 1.0 else "data")].policy
+        else:
+            mix = MixtureModel([models["toy"], models["data"]], [w, 1.0 - w])
+            _, policy = solve(mix, scheme, sub_cost=sub_cost)
         policies[mix_name(w)] = PolicyInfo(mix_name(w), MIX_SOURCE, float(w), policy)
-    optimal: dict[str, float] = {}
-    for name, model in models.items():
-        values, policy = solve(model, scheme, sub_cost=sub_cost)
-        policies[star_name(name)] = PolicyInfo(star_name(name), name, None, policy)
-        optimal[name] = values[s0]
+    policies |= stars
     for name, rule in BASELINES.items():
         policies[name] = PolicyInfo(name, RULE_SOURCE, None, rule)
 
     rows = []
+    done: dict[tuple[int, str], float] = {}  # (policy object, eval model) -> value
     for info in policies.values():
-        for ename, model in models.items():
-            v = evaluate_policy(model, info.policy, scheme, sub_cost)[s0]
+        for ename, model in compiled.items():
+            key = (id(info.policy), ename)
+            if info.solved_on == ename:  # pi*_m on m is V*_m
+                done[key] = optimal[ename]
+            if key not in done:
+                done[key] = evaluate_policy(model, info.policy, scheme, sub_cost)[s0]
+            v = done[key]
             rows.append(
                 RobustRow(info.name, info.solved_on, info.w_toy, ename, v, optimal[ename] - v)
             )

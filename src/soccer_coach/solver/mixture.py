@@ -38,10 +38,13 @@ class MixtureModel:
         self.models: tuple[TransitionModel, ...] = tuple(models)
         total = sum(ws)  # within _WEIGHT_TOL of 1; renormalise so outcomes sum to 1 exactly
         self.weights: tuple[float, ...] = tuple(w / total for w in ws)
-
-    def _active(self) -> list[tuple[TransitionModel, float]]:
         # zero-weight components are skipped so that e.g. w = (1, 0) reproduces model 0 exactly
-        return [(m, w) for m, w in zip(self.models, self.weights, strict=True) if w > 0]
+        self._components = tuple(
+            (m, w) for m, w in zip(self.models, self.weights, strict=True) if w > 0
+        )
+
+    def _active(self) -> tuple[tuple[TransitionModel, float], ...]:
+        return self._components
 
     def outcomes(self, state: State, action: Action) -> list[tuple[State, float]]:
         merged: dict[State, float] = defaultdict(float)

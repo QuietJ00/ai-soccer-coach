@@ -34,7 +34,7 @@ from soccer_coach.sim.baselines import BASELINES
 from soccer_coach.sim.demo import BASELINE_KO, describe, pad, typical_fatigue
 from soccer_coach.sim.models import MODEL_NAMES, load_model
 from soccer_coach.sim.robust_eval import CSV_FIELDS, RULE_SOURCE
-from soccer_coach.solver.value_iteration import evaluate_policy, solve
+from soccer_coach.solver.value_iteration import compile_model, evaluate_policy, solve
 
 # runs/ is gitignored. The CSV uses robust_eval's schema (CSV_FIELDS, LF line endings), so it
 # matches the committed sim/results/cross_eval.csv that robust_eval writes and viz reads.
@@ -79,6 +79,7 @@ def cross_evaluate(
 ) -> CrossEval:
     """Evaluate every (policy source x evaluation model) pair at kick-off."""
     models = dict(models) if models is not None else {n: load_model(n) for n in MODEL_NAMES}
+    models = {name: compile_model(m) for name, m in models.items()}  # solved + evaluated often
     s0 = initial_state()
     policies: dict[str, Policy | Callable[[State], Action]] = {}
     optimal: dict[str, float] = {}
@@ -92,7 +93,10 @@ def cross_evaluate(
     for pname, policy in policies.items():
         solved_on = pname.removeprefix("pi_star_") if pname.startswith("pi_star_") else ""
         for ename, model in models.items():
-            v = evaluate_policy(model, policy, scheme, sub_cost)[s0]
+            if solved_on == ename:  # pi*_m on m is V*_m
+                v = optimal[ename]
+            else:
+                v = evaluate_policy(model, policy, scheme, sub_cost)[s0]
             rows.append(
                 CrossEvalRow(
                     policy=pname,
