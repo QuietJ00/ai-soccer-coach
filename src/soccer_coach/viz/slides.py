@@ -171,13 +171,21 @@ def _summarize_learning(data_dir: Path) -> dict[str, Any]:
         first = sorted_online[0]
         last = sorted_online[-1]
         peak = max(sorted_online, key=lambda r: float(r["heldout_value"]))
-        out["online"] = {
+        online_info: dict[str, Any] = {
             "start_value": float(first["heldout_value"]),
             "end_matches": int(last["matches"]),
             "end_value": float(last["heldout_value"]),
             "peak_matches": int(peak["matches"]),
             "peak_value": float(peak["heldout_value"]),
         }
+        if "prior_wrong_value" in first:
+            pw_peak = max(sorted_online, key=lambda r: float(r["prior_wrong_value"]))
+            online_info["prior_wrong_start"] = float(first["prior_wrong_value"])
+            online_info["prior_wrong_end"] = float(last["prior_wrong_value"])
+            online_info["prior_wrong_peak"] = float(pw_peak["prior_wrong_value"])
+        if "prior_correct_value" in first:
+            online_info["prior_correct_end"] = float(last["prior_correct_value"])
+        out["online"] = online_info
 
     overfit_rows = _read_csv_rows(data_dir / "overfitting.csv")
     if overfit_rows is not None:
@@ -200,12 +208,17 @@ def _summarize_learning(data_dir: Path) -> dict[str, Any]:
         mean_gap_nom = sum(float(r["gap_nominal"]) for r in opp_rows) / n_teams
         mean_gap_onl = sum(float(r["gap_online"]) for r in opp_rows) / n_teams
         mean_gap_fix = sum(float(r["gap_fixed_rule"]) for r in opp_rows) / n_teams
-        out["opponents"] = {
+        opp_info: dict[str, Any] = {
             "n_teams": n_teams,
             "mean_gap_nominal": mean_gap_nom,
             "mean_gap_online": mean_gap_onl,
             "mean_gap_fixed": mean_gap_fix,
         }
+        if "gap_online_scratch" in opp_rows[0]:
+            opp_info["mean_gap_scratch"] = (
+                sum(float(r["gap_online_scratch"]) for r in opp_rows) / n_teams
+            )
+        out["opponents"] = opp_info
 
     return out
 
@@ -641,19 +654,27 @@ def build_interim_slides(
             )
         else:
             ref_str = f" (벤치마크 기준선: {PENDING_TEXT})"
-        onl_bullet = (
-            f"온라인 학습(OnlineCoach): 처음엔 무지({onl['start_value']:.3f}점)에서 출발해 "
-            f"랜덤 상대와 {onl['end_matches']}경기 학습하며 40팀 held-out 최고 "
-            f"{onl['peak_value']:.3f}점까지 상승한다{ref_str}."
-        )
+        if "prior_wrong_start" in onl:
+            onl_bullet = (
+                f"온라인 학습(OnlineCoach, {onl['end_matches']}경기): 무지 출발은 "
+                f"{onl['start_value']:.3f}→{onl['end_value']:.3f}점으로 개선되지 않지만, "
+                f"오차 사전지식+보정 코치는 {onl['prior_wrong_start']:.3f}→"
+                f"{onl['prior_wrong_end']:.3f}점(최고 {onl['prior_wrong_peak']:.3f}점)까지 "
+                f"상승한다{ref_str}."
+            )
+        else:
+            onl_bullet = (
+                f"온라인 학습(OnlineCoach, {onl['end_matches']}경기): 무지 출발은 "
+                f"{onl['start_value']:.3f}→{onl['end_value']:.3f}점으로 개선되지 않는다{ref_str}."
+            )
     else:
         onl_bullet = f"온라인 학습(OnlineCoach): {PENDING_TEXT}."
 
     if ovf is not None:
         ovf_bullet = (
-            f"과적합 검증({ovf['matches']}경기): 같은 상대·seed만 반복하면 40팀 held-out이 "
-            f"{ovf['same_heldout']:.3f}점에 정체되어 랜덤 상대 학습"
-            f"({ovf['random_heldout']:.3f}점) 대비 일반화가 크게 떨어진다."
+            f"과적합 검증({ovf['matches']}경기, 사전지식+보정): 같은 상대·seed만 반복하면 "
+            f"40팀 held-out이 {ovf['same_heldout']:.3f}점으로 떨어져 랜덤 상대 학습"
+            f"({ovf['random_heldout']:.3f}점) 대비 일반화가 크게 악화된다."
         )
     else:
         ovf_bullet = f"과적합 검증(랜덤 상대 vs 단일 상대): {PENDING_TEXT}."
@@ -864,11 +885,15 @@ def build_interim_slides(
 
     opp = learning["opponents"]
     if opp is not None:
+        scratch_part = (
+            f", 무지 출발 {opp['mean_gap_scratch']:.3f}" if "mean_gap_scratch" in opp else ""
+        )
         opp_bullet = (
             f"상대별 오차 분석({opp['n_teams']}팀 벤치마크): Oracle 대비 평균 격차는 "
-            f"기본 MDP {opp['mean_gap_nominal']:.3f}, 고정 규칙 {opp['mean_gap_fixed']:.3f}, "
-            f"OnlineCoach {opp['mean_gap_online']:.3f}점으로 지면 압박이 강한 "
-            "상대(예: T37·T25)에서 개선 여지가 크다."
+            f"기본 MDP {opp['mean_gap_nominal']:.3f}, "
+            f"OnlineCoach(사전지식+보정) {opp['mean_gap_online']:.3f}, "
+            f"고정 규칙 {opp['mean_gap_fixed']:.3f}{scratch_part}점으로 지면 압박이 강한 "
+            "상대(예: T25·T37)에서 개선 여지가 크다."
         )
     else:
         opp_bullet = f"상대별 오차 분석(40팀 벤치마크): {PENDING_TEXT}."

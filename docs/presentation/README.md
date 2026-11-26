@@ -16,11 +16,11 @@
 | `figures/q_values_examples.png` | 70분 0:1 / 80분 1:0 상황에서 12개 행동의 `Q(s,a)` 막대 | 5. MDP (p.76–77) Policy Extraction | 70분 0:1은 공격수 투입(`A+a`), 80분 1:0은 수비수 투입(`D+d`)이 `argmax Q`로 선택된다. |
 | `figures/baseline_comparison.png` | MDP 최적 vs 사람 규칙 3개 기대 승점(정확+MC CI) 및 승/무/패 비율 | 5. MDP (p.74–75) Fixed Policy Evaluation | MDP 정책(1.378)이 최고 사람 규칙(1.259)을 +0.119점 앞서며 1만 경기 MC와 일치한다. |
 | `figures/learning_model_vs_dqn.png` | Model-Based 신경망 전이모델 vs Model-Free DQN 학습 곡선 & 최적 일치율 | 7. Deep Learning (p.43–45) 신경망 학습 | 5분마다 라벨이 생기는 Model-Based가 최종 승점만 받는 DQN보다 훨씬 적은 경기로 수렴한다. |
-| `figures/online_learning_curve.png` | 랜덤 상대와 경기마다 배우는 `OnlineCoach`의 40팀 held-out 실력 곡선 | 6. ML (p.33) Held-Out Generalization | 처음엔 무지(0.94)하지만 랜덤 상대와 경기를 치르며 최고 1.187점(고정 규칙 1.174 상회)까지 일반화 실력이 오른다. |
-| `figures/overfitting_curve.png` | 랜덤 상대 학습 vs 같은 상대·seed 반복 학습의 과적합 곡선 | 6. ML (p.33, 58) Overfitting | 같은 상대·seed만 반복하면 단일 경기 궤적에 과적합돼 40팀 일반화 실력이 0.94→0.98에 정체되는 반면, 랜덤 상대 학습은 1.12–1.19까지 상승한다. |
-| `figures/belief_probs_evolution.png` | 학습 전(1/3) → 10 → 100 → 400경기 코치의 예측 득점·실점 확률 변화 | 6. ML (p.72–74) Softmax 출력 확률 | 균등(33.3%)에서 출발한 Softmax 예측이 경기가 쌓일수록 실제 Toy 득점·실점률에 가까워진다. |
-| `figures/choice_probs_evolution.png` | 12개 행동의 선택 확률 변화 (Stacked Area) | 5. MDP (p.109–111) · 6. ML 탐색→활용 | 초반에 12개 행동에 고르게 퍼졌던 선택 확률이 학습과 함께 최선 결정 하나로 수렴한다. |
-| `figures/opponent_performance.png` | 벤치마크 40팀별 `(Oracle − 코치)` 기대 승점 격차 막대 | 6. ML (p.33, 38) Error Analysis | 400경기 시점 `OnlineCoach`(평균 격차 0.181)는 지면 압박이 강한 상대(T37·T25·T3)에서 손실이 크며, 고정 규칙(0.131)·기본 MDP(0.021) 대비 추가 학습 여지를 보여준다. |
+| `figures/online_learning_curve.png` | 무지 출발 vs 사전지식(오차/정확 Toy)+보정 `OnlineCoach`의 40팀 held-out 실력 곡선 | 6. ML (p.33) Held-Out Generalization | 무지 출발은 1.126(무변화)에서 400경기 안에 개선되지 않는(1.084) 반면, 오차 사전지식+보정 코치는 1.176→1.276점(최고 1.280)까지 상승해 기본 MDP(1.284)에 근접한다. |
+| `figures/overfitting_curve.png` | 사전지식(오차)+보정 코치의 랜덤 상대 학습 vs 같은 상대·seed 반복 학습 과적합 곡선 | 6. ML (p.33, 58) Overfitting | 같은 상대·seed만 반복하면 단일 경기 궤적에 과적합돼 40팀 일반화 실력이 1.176→1.132로 하락하는 반면, 랜덤 상대 학습은 1.276까지 상승한다. |
+| `figures/belief_probs_evolution.png` | 학습 전(1/3) → 10 → 100 → 400경기 무지 출발 코치의 예측 득점·실점 확률 변화 | 6. ML (p.72–74) Softmax 출력 확률 | 균등(33.3%)에서 출발한 Softmax 예측이 경기가 쌓일수록 실제 Toy 득점·실점률 수준으로 내려오지만, 400경기만으로는 전술별 정교한 보정에 한계가 남는다. |
+| `figures/choice_probs_evolution.png` | 12개 행동의 선택 확률 변화 (Stacked Area) | 5. MDP (p.109–111) · 6. ML 탐색→활용 | 초반에 동률·탐색으로 퍼졌던 선택 확률이 학습과 함께 최선 결정 하나로 수렴한다. |
+| `figures/opponent_performance.png` | 벤치마크 40팀별 `(Oracle − 코치)` 기대 승점 격차 막대 | 6. ML (p.33, 38) Error Analysis | 400경기 시점 사전지식+보정 `OnlineCoach`(평균 격차 0.029)는 고정 규칙(0.131)·무지 출발(0.221)을 크게 앞서며, 지면 압박이 강한 상대(T25·T37·T3)에서만 격차가 남는다. |
 | `figures/sub_cost_sensitivity.png` | `sub_cost` (0~0.10)에 따른 평균 교체 횟수 & 기대 승점 변화 | 5. MDP (p.32) Living Reward · 6. ML (p.36) Hyperparameter | 교체 비용이 커질수록 평균 교체 횟수가 단조 감소하며 정책의 보수성을 조절한다. |
 | `figures/data_vs_toy_policy.png` | StatsBomb 데이터 모델 vs Toy 모델 최적 정책 히트맵 나란히 (리그, `sub_cost=0.02`) | 5. MDP (p.31–32) 모델 변화와 정책 변화 / 6. ML (p.35) MLE | 전이모델이 바뀌면 최적 정책이 크게 달라지며, 교란된 수비 계수 때문에 데이터 모델은 수비 전술을 과도하게 선택한다. |
 | `figures/data_coefficients.png` | StatsBomb 데이터 모델의 득점·실점 `exp(β)` 배수 막대 + 95% match bootstrap CI | 3. Bayes Net / 6. ML (p.34–36) Poisson MLE, MAP | 관측 데이터 교란(예: 수비 전술 시 득점률 상승)과 넓은 CI로 인해 계수를 인과적 전술 효과로 해석할 수 없다. |
