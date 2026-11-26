@@ -12,7 +12,7 @@ from soccer_coach.mdp.spaces import (
     all_states,
     legal_actions,
 )
-from soccer_coach.mdp.toy_model import ToyTransitionModel
+from soccer_coach.mdp.toy_model import ToyParams, ToyTransitionModel
 
 MODEL = ToyTransitionModel()
 BAL = Action(Stance.BALANCED, SubType.NONE)
@@ -64,3 +64,13 @@ def test_expected_goals_per_match_is_realistic():
     us, them = MODEL.goal_rates(s, BAL)
     assert 1.0 < us * N_STEPS < 1.8
     assert 1.0 < them * N_STEPS < 1.8
+
+
+def test_goal_rates_stay_positive_with_extreme_params():
+    model = ToyTransitionModel(ToyParams(man_adv_us=2.0))
+    s = State(10, 0, 3, -1, Fatigue.MID)
+    for a in legal_actions(s):
+        lam_us, lam_them = model.goal_rates(s, a)
+        assert lam_us > 0 and lam_them > 0
+        assert sum(p for _, p in model.outcomes(s, a)) == pytest.approx(1.0)
+        assert all(p >= 0 for _, p in model.outcomes(s, a))

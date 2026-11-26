@@ -36,7 +36,8 @@ class MixtureModel:
         if abs(sum(ws) - 1.0) > _WEIGHT_TOL:
             raise ValueError(f"weights must sum to 1, got {sum(ws)}")
         self.models: tuple[TransitionModel, ...] = tuple(models)
-        self.weights: tuple[float, ...] = tuple(ws)
+        total = sum(ws)  # within _WEIGHT_TOL of 1; renormalise so outcomes sum to 1 exactly
+        self.weights: tuple[float, ...] = tuple(w / total for w in ws)
 
     def _active(self) -> list[tuple[TransitionModel, float]]:
         # zero-weight components are skipped so that e.g. w = (1, 0) reproduces model 0 exactly

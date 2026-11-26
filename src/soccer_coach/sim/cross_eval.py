@@ -2,9 +2,9 @@
 
     python -m soccer_coach.sim.cross_eval            # league, sub_cost 0.02 -> table + CSV
 
-Policies: pi* solved on the toy model, pi* solved on the data model, and the three
-hand-written baselines. Each is evaluated EXACTLY (fixed-policy evaluation, lecture 5
-p.74-75) on both models. The diagonal (solve and evaluate on the same model) equals that
+Policies: pi* solved on each model in `sim.models.MODEL_NAMES` (toy, data, hybrid) and the
+three hand-written baselines. Each is evaluated EXACTLY (fixed-policy evaluation, lecture 5
+p.74-75) on every model. The diagonal (solve and evaluate on the same model) equals that
 model's V*(initial_state); the off-diagonal shows how much a policy loses when the world is
 the other model, i.e. its robustness to model misspecification. A pi* that looks great on
 its own model but collapses elsewhere is optimising the model's errors (e.g. confounded
@@ -33,19 +33,12 @@ from soccer_coach.mdp.transition import TransitionModel
 from soccer_coach.sim.baselines import BASELINES
 from soccer_coach.sim.demo import BASELINE_KO, describe, pad, typical_fatigue
 from soccer_coach.sim.models import MODEL_NAMES, load_model
+from soccer_coach.sim.robust_eval import CSV_FIELDS, RULE_SOURCE
 from soccer_coach.solver.value_iteration import evaluate_policy, solve
 
-# runs/ is gitignored; docs/presentation/ belongs to antigravity, which reads this CSV via --out.
+# runs/ is gitignored. The CSV uses robust_eval's schema (CSV_FIELDS, LF line endings), so it
+# matches the committed sim/results/cross_eval.csv that robust_eval writes and viz reads.
 DEFAULT_CSV = Path("runs/cross_eval.csv")
-CSV_FIELDS = (
-    "policy",
-    "kind",
-    "solved_on",
-    "eval_model",
-    "expected_points",
-    "optimal_points",
-    "regret",
-)
 # (minute, score_diff) situations used to show what each policy actually decides
 REPRESENTATIVE = ((70, -1), (80, 1))
 REPRESENTATIVE_SUBS = 3
@@ -183,13 +176,14 @@ def format_robustness(result: CrossEval) -> str:
 def format_policy_diff(result: CrossEval) -> str:
     models = list(result.optimal)
     lines = []
-    if len(models) >= 2:
-        a, b = (result.policies[mdp_name(m)] for m in models[:2])
-        any_diff, stance_diff = disagreement(a, b)  # type: ignore[arg-type]
-        lines.append(
-            f"π*({models[0]}) vs π*({models[1]}): 결정이 다른 상태 {any_diff:.1%} "
-            f"(전술만 비교하면 {stance_diff:.1%})"
-        )
+    for i, m1 in enumerate(models):
+        for m2 in models[i + 1 :]:
+            a, b = result.policies[mdp_name(m1)], result.policies[mdp_name(m2)]
+            any_diff, stance_diff = disagreement(a, b)  # type: ignore[arg-type]
+            lines.append(
+                f"π*({m1}) vs π*({m2}): 결정이 다른 상태 {any_diff:.1%} "
+                f"(전술만 비교하면 {stance_diff:.1%})"
+            )
     for s in representative_states():
         lines.append(
             f"{s.t * STEP_MINUTES}분 점수차 {s.score_diff:+d} "
@@ -203,24 +197,25 @@ def format_policy_diff(result: CrossEval) -> str:
 def write_csv(result: CrossEval, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
+        w = csv.writer(f, lineterminator="\n")
         w.writerow(CSV_FIELDS)
         for r in result.rows:
             w.writerow(
                 [
                     r.policy,
-                    r.kind,
-                    r.solved_on,
+                    r.solved_on or RULE_SOURCE,
+                    "",  # w_toy: only mixture policies (robust_eval) have one
                     r.eval_model,
                     f"{r.expected_points:.6f}",
-                    f"{r.optimal_points:.6f}",
                     f"{r.regret:.6f}",
                 ]
             )
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="모델 교차 평가: toy/data로 푼 π*와 규칙들")
+    parser = argparse.ArgumentParser(
+        description="모델 교차 평가: 각 모델(toy/data/hybrid)로 푼 π*와 규칙들"
+    )
     parser.add_argument("--scheme", choices=[s.value for s in RewardScheme], default="league")
     parser.add_argument("--sub-cost", type=float, default=0.02)
     parser.add_argument("--out", type=Path, default=DEFAULT_CSV, help="CSV 저장 경로")
