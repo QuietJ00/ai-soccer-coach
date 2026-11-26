@@ -340,3 +340,137 @@ def test_runner_failure_ignores_echoed_session_text():
     # but a limit error at the end of the log still counts
     tail_error = echoed + "\nERROR: You've hit your usage limit. Try again later."
     assert orch.runner_failure("", tail_error, 1).startswith("ERROR: You've hit")
+
+
+def _make_job(tmp_path, *, auto_merge=False, reviewer="claude", max_fix=1, max_review=2):
+    ctx = orch.Ctx(
+        main_repo=tmp_path,
+        worktrees=tmp_path,
+        prompt_dir=tmp_path,
+        log_dir=tmp_path,
+        dry_run=False,
+        timeout=1,
+        max_budget_usd=None,
+        auto_merge=auto_merge,
+    )
+    return orch.Job(
+        ctx,
+        "codex",
+        "codex",
+        reviewer,
+        max_issues=1,
+        max_fix=max_fix,
+        max_review=max_review,
+        only=[],
+    )
+
+
+def test_job_pipeline_build_failure_and_blocked(tmp_path, monkeypatch):
+    pushed = []
+    monkeypatch.setattr(orch, "sh", lambda cmd, *a, **k: pushed.append(tuple(cmd)))
+    issue = {"number": 10, "title": "[data] Fit"}
+
+    job = _make_job(tmp_path)
+    monkeypatch.setattr(job, "build_until_green", lambda *a, **k: False)
+    res = job.pipeline(issue, "codex/10-fit", "", {"pr": "", "status": ""})
+    assert res["pr"] == "" and "완료 검사 실패" in res["status"]
+    assert ("git", "push", "-u", "origin", "HEAD") in pushed
+
+    job2 = _make_job(tmp_path)
+
+    def blocked_build(*a, **k):
+        job2.last_summary = "BLOCKED: need contract change"
+        return False
+
+    monkeypatch.setattr(job2, "build_until_green", blocked_build)
+    res2 = job2.pipeline(issue, "codex/10-fit", "", {"pr": "", "status": ""})
+    assert res2["status"] == "BLOCKED: need contract change"
+
+
+def test_job_pipeline_reviewer_none_review_and_auto_merge(tmp_path, monkeypatch):
+    issue = {"number": 11, "title": "[data] Fit"}
+
+    # reviewer == "none": opens PR and skips review/merge
+    job_no_rev = _make_job(tmp_path, reviewer="none")
+    monkeypatch.setattr(job_no_rev, "build_until_green", lambda *a, **k: True)
+    monkeypatch.setattr(job_no_rev, "open_pr", lambda _issue: "https://example/pr/11")
+    r1 = job_no_rev.pipeline(issue, "codex/11-fit", "", {"pr": "", "status": ""})
+    assert r1["pr"] == "https://example/pr/11" and "리뷰 생략" in r1["status"]
+
+    # auto_merge=True + resume=True with existing PR: passes check_first=True, runs review + merge
+    job_auto = _make_job(tmp_path, auto_merge=True)
+    seen_check_first = []
+
+    def ok_build(*a, check_first=False):
+        seen_check_first.append(check_first)
+        return True
+
+    monkeypatch.setattr(job_auto, "build_until_green", ok_build)
+    monkeypatch.setattr(job_auto, "review_loop", lambda *a: (True, "리뷰 통과"))
+    monkeypatch.setattr(job_auto, "merge_loop", lambda *a: (True, "자동 머지됨"))
+    r2 = job_auto.pipeline(
+        issue, "codex/11-fit", "", {"pr": "https://example/pr/99", "status": ""}, resume=True
+    )
+    assert seen_check_first == [True]
+    assert r2["pr"] == "https://example/pr/99"
+    assert r2["merged"] is True and r2["status"] == "자동 머지됨"
+
+
+def test_job_merge_loop_ci_fix_rebase_and_failures(tmp_path, monkeypatch):
+    monkeypatch.setattr(orch, "notify", lambda _msg: None)
+    pushes = []
+    monkeypatch.setattr(orch, "sh", lambda cmd, *a, **k: pushes.append(tuple(cmd)))
+    issue = {"number": 12, "title": "[data] Fit"}
+
+    # 1) CI fails once -> build_until_green fixes -> push -> CI passes -> merge conflicts once ->
+    #    rebase_onto_main succeeds -> CI passes -> merge succeeds
+    job = _make_job(tmp_path, auto_merge=True, max_fix=2)
+    ci_states = iter([("fail", "ruff failed"), ("pass", ""), ("pass", "")])
+    merges = iter([(False, "out of date"), (True, "merged")])
+    builds = []
+    monkeypatch.setattr(job, "wait_ci", lambda _pr: next(ci_states))
+    monkeypatch.setattr(job, "build_until_green", lambda *_a: builds.append(True) or True)
+    monkeypatch.setattr(job, "try_merge", lambda _pr: next(merges))
+    monkeypatch.setattr(job, "rebase_onto_main", lambda: True)
+    merged, status = job.merge_loop(issue, "codex/12-fit", "", "https://example/pr/12")
+    assert merged is True and status == "자동 머지됨"
+    assert len(builds) == 1 and ("git", "push") in pushes
+    assert (tmp_path / "codex-12-ci1.md").is_file()
+
+    # 2) CI timeout never merges
+    job_to = _make_job(tmp_path, auto_merge=True)
+    monkeypatch.setattr(job_to, "wait_ci", lambda _pr: ("timeout", ""))
+    assert job_to.merge_loop(issue, "codex/12-fit", "", "pr") == (
+        False,
+        "CI 시간 초과 — 사람 확인 필요",
+    )
+
+    # 3) Persistent red CI exhausts max_fix without merging
+    job_red = _make_job(tmp_path, auto_merge=True, max_fix=1)
+    monkeypatch.setattr(job_red, "wait_ci", lambda _pr: ("fail", "boom"))
+    monkeypatch.setattr(job_red, "build_until_green", lambda *_a: True)
+    ok_red, msg_red = job_red.merge_loop(issue, "codex/12-fit", "", "pr")
+    assert not ok_red and "CI 실패가 계속됨" in msg_red
+
+    # 4) Failed rebase aborts cleanly
+    job_reb = _make_job(tmp_path, auto_merge=True)
+    monkeypatch.setattr(job_reb, "wait_ci", lambda _pr: ("pass", ""))
+    monkeypatch.setattr(job_reb, "try_merge", lambda _pr: (False, "conflict"))
+    monkeypatch.setattr(job_reb, "rebase_onto_main", lambda: False)
+    ok_reb, msg_reb = job_reb.merge_loop(issue, "codex/12-fit", "", "pr")
+    assert not ok_reb and "머지 실패" in msg_reb
+
+
+def test_job_review_loop_changes_then_approve(tmp_path, monkeypatch):
+    class Proc:
+        stdout = "diff --git a/x b/x"
+
+    cmds = []
+    monkeypatch.setattr(orch, "sh", lambda cmd, *a, **k: cmds.append(tuple(cmd)) or Proc())
+    job = _make_job(tmp_path, max_review=2)
+    replies = iter(["x.py:1 — bug — fix\nVERDICT: CHANGES", "문제 없음\nVERDICT: APPROVE"])
+    monkeypatch.setattr(job, "run_agent_reliably", lambda *a, **k: next(replies))
+    monkeypatch.setattr(job, "build_until_green", lambda *a, **k: True)
+    ok, status = job.review_loop({"number": 15, "title": "t"}, "codex/15-t", "", "pr15")
+    assert ok is True and "리뷰 통과" in status
+    assert ("git", "push") in cmds

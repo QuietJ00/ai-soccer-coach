@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import random
-import unicodedata
 from collections.abc import Sequence
 
 from soccer_coach.mdp.reward import RewardScheme
@@ -22,7 +21,6 @@ from soccer_coach.mdp.spaces import (
     SCORE_DIFF_MIN,
     STEP_MINUTES,
     Action,
-    Fatigue,
     Policy,
     State,
     Values,
@@ -32,44 +30,39 @@ from soccer_coach.mdp.transition import TransitionModel
 from soccer_coach.sim.baselines import BASELINES
 from soccer_coach.sim.models import DEFAULT_MODEL, MODEL_KO, MODEL_NAMES, load_model
 from soccer_coach.sim.simulate import evaluate_mc, simulate_match
+from soccer_coach.sim.ui import (
+    BASELINE_KO,
+    FATIGUE_KO,
+    STANCE_KO,
+    STANCE_SHORT,
+    SUB_KO,
+    SUB_SHORT,
+    describe,
+    outcome_ko,
+    pad,
+    reward_unit,
+    short,
+    typical_fatigue,
+)
 from soccer_coach.solver.value_iteration import evaluate_policy, solve
 
-STANCE_KO = {"DEFENSIVE": "수비적", "BALANCED": "균형", "ATTACKING": "공격적"}
-SUB_KO = {
-    "NONE": "",
-    "LIKE_FOR_LIKE": " + 교체(같은 포지션)",
-    "ATTACKING": " + 교체(공격수 투입)",
-    "DEFENSIVE": " + 교체(수비수 투입)",
-}
-FATIGUE_KO = {Fatigue.LOW: "낮음", Fatigue.MID: "중간", Fatigue.HIGH: "높음"}
-STANCE_SHORT = {"DEFENSIVE": "D", "BALANCED": "B", "ATTACKING": "A"}
-SUB_SHORT = {"NONE": "", "LIKE_FOR_LIKE": "+s", "ATTACKING": "+a", "DEFENSIVE": "+d"}
-BASELINE_KO = {
-    "never_change": "아무것도 안 바꿈",
-    "habitual_subs": "60/70/80분 습관 교체",
-    "chase_or_protect": "지면 공격, 이기면 수비",
-}
-
-
-def describe(action: Action) -> str:
-    return STANCE_KO[action.stance.name] + SUB_KO[action.sub.name]
-
-
-def short(action: Action) -> str:
-    return STANCE_SHORT[action.stance.name] + SUB_SHORT[action.sub.name]
-
-
-def pad(text: str, width: int, right: bool = False) -> str:
-    """Pad by terminal display width (Korean characters take two columns)."""
-    w = sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
-    space = " " * max(0, width - w)
-    return space + text if right else text + space
-
-
-def typical_fatigue(t: int) -> Fatigue:
-    """Fatigue assumed for the policy table: low in the first half, high after 70'."""
-    minute = t * STEP_MINUTES
-    return Fatigue.LOW if minute < 45 else Fatigue.MID if minute < 70 else Fatigue.HIGH
+__all__ = [
+    "BASELINE_KO",
+    "FATIGUE_KO",
+    "STANCE_KO",
+    "STANCE_SHORT",
+    "SUB_KO",
+    "SUB_SHORT",
+    "describe",
+    "format_baselines",
+    "format_match",
+    "format_policy_table",
+    "main",
+    "pad",
+    "short",
+    "step_event",
+    "typical_fatigue",
+]
 
 
 def step_event(s: State, nxt: State) -> str:
@@ -100,8 +93,7 @@ def format_match(trajectory: Sequence[tuple[State, Action | None]], values: Valu
             + step_event(s, nxt)
         )
     final = trajectory[-1][0]
-    result = "승" if final.score_diff > 0 else "무" if final.score_diff == 0 else "패"
-    lines.append(f"90' 종료: 점수차 {final.score_diff:+d} → {result}")
+    lines.append(f"90' 종료: 점수차 {final.score_diff:+d} → {outcome_ko(final.score_diff)}")
     return "\n".join(lines)
 
 
@@ -130,7 +122,7 @@ def format_baselines(
     n_matches: int,
     seed: int,
 ) -> str:
-    unit = "기대 승점" if scheme is RewardScheme.LEAGUE else "기대 보상"
+    unit = reward_unit(scheme, space=True)
     s0 = initial_state()
     rows = [("MDP 정책", values[s0], policy)]
     rows += [

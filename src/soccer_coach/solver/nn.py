@@ -18,10 +18,6 @@ class MLP:
         self.W = [rng.normal(0, np.sqrt(2 / m), (m, n)) for m, n in pairs]
         self.b = [np.zeros(n) for n in sizes[1:]]
 
-    @property
-    def hidden(self) -> tuple[int, ...]:
-        return tuple(w.shape[1] for w in self.W[:-1])
-
     def predict(self, x: np.ndarray) -> np.ndarray:
         return self.forward(x)[0]
 

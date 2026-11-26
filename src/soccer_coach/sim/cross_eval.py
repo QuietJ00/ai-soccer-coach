@@ -15,26 +15,49 @@ overfitting (lecture 6 p.33).
 from __future__ import annotations
 
 import argparse
-import csv
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from soccer_coach.mdp.policy import PolicyLike, policy_fn
 from soccer_coach.mdp.reward import RewardScheme
 from soccer_coach.mdp.spaces import (
     STEP_MINUTES,
-    Action,
     Policy,
     State,
     all_states,
-    initial_state,
 )
 from soccer_coach.mdp.transition import TransitionModel
 from soccer_coach.sim.baselines import BASELINES
-from soccer_coach.sim.demo import BASELINE_KO, describe, pad, typical_fatigue
-from soccer_coach.sim.models import MODEL_NAMES, load_model
-from soccer_coach.sim.robust_eval import CSV_FIELDS, RULE_SOURCE
-from soccer_coach.solver.value_iteration import compile_model, evaluate_policy, solve
+from soccer_coach.sim.robust_eval import (
+    CSV_FIELDS,
+    RULE_SOURCE,
+    RobustRow,
+    robust_evaluate,
+)
+from soccer_coach.sim.robust_eval import (
+    star_name as mdp_name,
+)
+from soccer_coach.sim.robust_eval import (
+    write_csv as _write_robust_csv,
+)
+from soccer_coach.sim.ui import BASELINE_KO, describe, pad, typical_fatigue
+
+__all__ = [
+    "CSV_FIELDS",
+    "DEFAULT_CSV",
+    "CrossEval",
+    "CrossEvalRow",
+    "cross_evaluate",
+    "disagreement",
+    "format_policy_diff",
+    "format_robustness",
+    "format_table",
+    "main",
+    "mdp_name",
+    "representative_states",
+    "write_csv",
+]
 
 # runs/ is gitignored. The CSV uses robust_eval's schema (CSV_FIELDS, LF line endings), so it
 # matches the committed sim/results/cross_eval.csv that robust_eval writes and viz reads.
@@ -58,7 +81,7 @@ class CrossEvalRow:
 @dataclass(frozen=True)
 class CrossEval:
     rows: list[CrossEvalRow]
-    policies: dict[str, Policy | Callable[[State], Action]]
+    policies: dict[str, PolicyLike]
     optimal: dict[str, float]  # eval_model -> V*(initial_state)
 
     def value(self, policy: str, eval_model: str) -> float:
@@ -68,47 +91,27 @@ class CrossEval:
         raise KeyError((policy, eval_model))
 
 
-def mdp_name(model: str) -> str:
-    return f"pi_star_{model}"
-
-
 def cross_evaluate(
     scheme: RewardScheme = RewardScheme.LEAGUE,
     sub_cost: float = 0.02,
     models: Mapping[str, TransitionModel] | None = None,
 ) -> CrossEval:
     """Evaluate every (policy source x evaluation model) pair at kick-off."""
-    models = dict(models) if models is not None else {n: load_model(n) for n in MODEL_NAMES}
-    models = {name: compile_model(m) for name, m in models.items()}  # solved + evaluated often
-    s0 = initial_state()
-    policies: dict[str, Policy | Callable[[State], Action]] = {}
-    optimal: dict[str, float] = {}
-    for name, model in models.items():
-        values, policy = solve(model, scheme, sub_cost=sub_cost)
-        policies[mdp_name(name)] = policy
-        optimal[name] = values[s0]
-    policies.update(BASELINES)
-
-    rows = []
-    for pname, policy in policies.items():
-        solved_on = pname.removeprefix("pi_star_") if pname.startswith("pi_star_") else ""
-        for ename, model in models.items():
-            if solved_on == ename:  # pi*_m on m is V*_m
-                v = optimal[ename]
-            else:
-                v = evaluate_policy(model, policy, scheme, sub_cost)[s0]
-            rows.append(
-                CrossEvalRow(
-                    policy=pname,
-                    kind="mdp" if solved_on else "baseline",
-                    solved_on=solved_on,
-                    eval_model=ename,
-                    expected_points=v,
-                    optimal_points=optimal[ename],
-                    regret=optimal[ename] - v,
-                )
-            )
-    return CrossEval(rows, policies, optimal)
+    robust = robust_evaluate(scheme, sub_cost, models, w_toys=())
+    policies = {name: info.policy for name, info in robust.policies.items()}
+    rows = [
+        CrossEvalRow(
+            policy=r.policy,
+            kind="baseline" if r.solved_on == RULE_SOURCE else "mdp",
+            solved_on="" if r.solved_on == RULE_SOURCE else r.solved_on,
+            eval_model=r.eval_model,
+            expected_points=r.value,
+            optimal_points=robust.optimal[r.eval_model],
+            regret=r.regret,
+        )
+        for r in robust.rows
+    ]
+    return CrossEval(rows, policies, robust.optimal)
 
 
 def disagreement(a: Policy, b: Policy) -> tuple[float, float]:
@@ -124,10 +127,6 @@ def representative_states() -> list[State]:
         State(m // STEP_MINUTES, d, REPRESENTATIVE_SUBS, 0, typical_fatigue(m // STEP_MINUTES))
         for m, d in REPRESENTATIVE
     ]
-
-
-def _act(policy: Policy | Callable[[State], Action], s: State) -> Action:
-    return policy[s] if isinstance(policy, dict) else policy(s)
 
 
 def _label(name: str) -> str:
@@ -194,26 +193,25 @@ def format_policy_diff(result: CrossEval) -> str:
             f"(교체 {s.subs_left}장, 피로 {s.fatigue.name}):"
         )
         for pname, policy in result.policies.items():
-            lines.append("    " + pad(_label(pname), 28) + describe(_act(policy, s)))
+            lines.append("    " + pad(_label(pname), 28) + describe(policy_fn(policy)(s)))
     return "\n".join(lines)
 
 
 def write_csv(result: CrossEval, path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f, lineterminator="\n")
-        w.writerow(CSV_FIELDS)
-        for r in result.rows:
-            w.writerow(
-                [
-                    r.policy,
-                    r.solved_on or RULE_SOURCE,
-                    "",  # w_toy: only mixture policies (robust_eval) have one
-                    r.eval_model,
-                    f"{r.expected_points:.6f}",
-                    f"{r.regret:.6f}",
-                ]
+    _write_robust_csv(
+        [
+            RobustRow(
+                r.policy,
+                r.solved_on or RULE_SOURCE,
+                None,
+                r.eval_model,
+                r.expected_points,
+                r.regret,
             )
+            for r in result.rows
+        ],
+        path,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> None:

@@ -17,12 +17,12 @@ import random
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 
+from soccer_coach.mdp.policy import PolicyLike, policy_fn
 from soccer_coach.mdp.spaces import (
     N_STEPS,
     STEP_MINUTES,
     Action,
     Fatigue,
-    Policy,
     Stance,
     State,
     SubType,
@@ -32,6 +32,7 @@ from soccer_coach.mdp.spaces import (
 )
 from soccer_coach.mdp.transition import TransitionModel
 from soccer_coach.sim.simulate import sample_next
+from soccer_coach.sim.ui import STANCE_KO, SUB_TARGET_KO, outcome_ko
 from soccer_coach.solver.value_iteration import q_value
 
 COLS, ROWS = 21, 13  # we attack left -> right (their goal line is col COLS - 1)
@@ -50,17 +51,30 @@ LINE_DEPTHS = (0.16, 0.38, 0.6)  # DF / MF / FW, 0 = own goal line, 1 = opponent
 ROLES = ("DF", "MF", "FW")
 ROLE_ORDER = {"GK": -1, "DF": 0, "MF": 1, "FW": 2}
 STAMINA_START = {Fatigue.LOW: 1.0, Fatigue.MID: 0.75, Fatigue.HIGH: 0.55}
-SUB_KO = {
-    SubType.LIKE_FOR_LIKE: "같은 포지션",
-    SubType.ATTACKING: "공격수",
-    SubType.DEFENSIVE: "수비수",
-}
-STANCE_KO = {Stance.DEFENSIVE: "수비적", Stance.BALANCED: "균형", Stance.ATTACKING: "공격적"}
 
-PolicyLike = Policy | Callable[[State], Action]
 # (action, Q) or (action, Q, choice probability) for every legal action, best first
 Option = tuple[Action, float] | tuple[Action, float, float]
 Advisor = Callable[[State], tuple[Option, ...]]
+__all__ = [
+    "COLS",
+    "FORMATIONS",
+    "GOAL_ROWS",
+    "Advisor",
+    "Frame",
+    "MatchEngine",
+    "Option",
+    "Player",
+    "PolicyLike",
+    "ROWS",
+    "TICKS_PER_STEP",
+    "THEM",
+    "Team",
+    "Token",
+    "US",
+    "formation_slots",
+    "reduced_shape",
+    "shape_name",
+]
 
 
 @dataclass
@@ -162,7 +176,7 @@ class MatchEngine:
         by default they come from `values` and the true model."""
         self.model = model
         self.advisor = advisor
-        self.act = coach.__getitem__ if isinstance(coach, dict) else coach
+        self.act = policy_fn(coach)
         self.values = values
         self.sub_cost = sub_cost
         self.start = start or initial_state()
@@ -211,7 +225,7 @@ class MatchEngine:
                 yield self._frame(minute, s, a, options, commentary, banner, decision=tick == 0)
             s = nxt
         self.trajectory.append((s, None))
-        result = "승리" if s.score_diff > 0 else "무승부" if s.score_diff == 0 else "패배"
+        result = outcome_ko(s.score_diff, long=True)
         self._say(90, f"경기 종료 ({self.goals_for}:{self.goals_against} {result})")
         yield self._frame(90, s, None, (), "경기 종료", f"경기 종료 - {result}", final=True)
 
@@ -312,7 +326,7 @@ class MatchEngine:
         on = Player(US, self.us.bench.pop(0), role, off.depth, off.width, off.col, off.row)
         self.us.players[self.us.players.index(off)] = on
         self._assign_slots(self.us, FORMATIONS[self.stance or Stance.BALANCED])
-        self._say(minute, f"교체: {off.number}번 OUT → {on.number}번 IN ({SUB_KO[sub]})")
+        self._say(minute, f"교체: {off.number}번 OUT → {on.number}번 IN ({SUB_TARGET_KO[sub]})")
 
     # ------------------------------------------------------------- ticks
     def _tick(

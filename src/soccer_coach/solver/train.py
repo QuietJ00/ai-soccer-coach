@@ -25,10 +25,10 @@ from soccer_coach.mdp.spaces import Action, Policy, State, legal_actions
 from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.sim.baselines import BASELINES
 from soccer_coach.sim.benchmark import policy_index_of
-from soccer_coach.sim.demo import pad
 from soccer_coach.sim.history import DEFAULT_PATH, load_matches, record_matches, to_transitions
+from soccer_coach.sim.ui import pad, reward_unit
 from soccer_coach.solver import dqn
-from soccer_coach.solver.dqn import ACTION_INDEX
+from soccer_coach.solver.encoding import ACTION_INDEX, CurvePoint
 from soccer_coach.solver.learned_model import (
     ModelBasedConfig,
     NeuralTransitionModel,
@@ -81,8 +81,7 @@ def load_coach(path: str | Path, scheme: RewardScheme, sub_cost: float) -> Loade
             raise ValueError(
                 f"{path} was trained with sub_cost {meta.get('sub_cost')}, not {sub_cost}"
             )
-        qnet = dqn.QNetwork.__new__(dqn.QNetwork)
-        qnet.W, qnet.b = net.W, net.b
+        qnet, _ = dqn.QNetwork.load(path)
         return LoadedCoach(method, dqn.greedy_policy(qnet), dqn.advisor(qnet), meta)
     if method == "model":
         model = NeuralTransitionModel(net)
@@ -113,6 +112,7 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     parser.add_argument("--resume", action="store_true", help="저장된 가중치에서 이어서 학습")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--fit-steps", type=int, default=6000, help=argparse.SUPPRESS)
+    parser.add_argument("--warmup", type=int, default=2000, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     if args.rounds < 1:
@@ -139,10 +139,11 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     use_history = not args.no_history
     past = load_matches(args.history) if use_history and args.history.exists() else []
     history = to_transitions(past, scheme, args.sub_cost)
-    start_net = None
+    start_net: MLP | None = None
     done_before = 0
     if args.resume and path.exists():
-        start_net, meta = MLP.load(path)
+        loader = dqn.QNetwork if method == "dqn" else MLP
+        start_net, meta = loader.load(path)
         if meta.get("method") != method or meta.get("scheme") != scheme.value:
             parser.error(f"{path} is a {meta.get('method')}/{meta.get('scheme')} coach")
         if method == "dqn" and not _same_sub_cost(meta, args.sub_cost):
@@ -151,7 +152,7 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
             )
         done_before = int(meta.get("matches", 0))
 
-    unit = "기대승점" if scheme is RewardScheme.LEAGUE else "기대보상"
+    unit = reward_unit(scheme)
     w = out.write
     w(f"학습 코치 | {METHODS[method]}\n")
     w(f"보상 {scheme.value} | 새로 둘 경기 {matches} | 이전 경기 기록 {len(past)}경기")
@@ -161,7 +162,7 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     cols = (("누적 경기", 10), (unit, 11), ("최적 대비", 12), ("π*와 같은 결정", 16))
     w("".join(pad(name, width, right=True) for name, width in cols) + "\n")
 
-    def report(p: dqn.CurvePoint) -> None:
+    def report(p: CurvePoint) -> None:
         share = p.value / opt_value
         n = len(past) + p.episodes
         w(f"{n:>10}{p.value:>11.3f}{share:>12.1%}{p.agreement:>16.0%}\n")
@@ -182,14 +183,13 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     else:
         cfg_d = dqn.TrainConfig(
             episodes=matches,
+            warmup=args.warmup,
             eval_every=max(1, matches // 10),
             sub_cost=args.sub_cost,
             seed=args.seed,
         )
-        qnet = None
-        if start_net is not None:
-            qnet = dqn.QNetwork.__new__(dqn.QNetwork)
-            qnet.W, qnet.b = start_net.W, start_net.b
+        qnet = start_net if isinstance(start_net, dqn.QNetwork) else None
+        if qnet is not None:
             cfg_d.eps_start = cfg_d.eps_end  # already trained: little exploration
         played = []
         result_d = dqn.train_dqn(

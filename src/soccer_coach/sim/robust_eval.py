@@ -32,15 +32,15 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from soccer_coach.mdp.policy import PolicyLike
 from soccer_coach.mdp.reward import RewardScheme
 from soccer_coach.mdp.spaces import initial_state
 from soccer_coach.mdp.transition import TransitionModel
 from soccer_coach.sim.baselines import BASELINES
-from soccer_coach.sim.demo import BASELINE_KO, pad
-from soccer_coach.sim.models import MODEL_NAMES, load_model
+from soccer_coach.sim.models import load_models
+from soccer_coach.sim.ui import BASELINE_KO, pad
 from soccer_coach.solver.mixture import MixtureModel
 from soccer_coach.solver.value_iteration import (
-    PolicyLike,
     compile_model,
     evaluate_policy,
     solve,
@@ -134,7 +134,7 @@ def robust_evaluate(
     ``models`` must contain "toy" and "data" when ``w_toys`` is non-empty (the mixtures are
     built from those two); every model in it is both a pi* source and an evaluation model.
     """
-    models = dict(models) if models is not None else {n: load_model(n) for n in MODEL_NAMES}
+    models = dict(models) if models is not None else load_models()
     if w_toys and not {"toy", "data"} <= models.keys():
         raise ValueError("mixture policies need both a 'toy' and a 'data' model")
     s0 = initial_state()

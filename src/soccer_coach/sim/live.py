@@ -15,7 +15,6 @@ the alternatives: from the solved MDP, or the learned coach's own estimates
 from __future__ import annotations
 
 import argparse
-import shutil
 import sys
 import time
 from collections.abc import Iterable, Sequence
@@ -23,13 +22,32 @@ from pathlib import Path
 from typing import TextIO
 
 from soccer_coach.mdp.reward import RewardScheme
-from soccer_coach.mdp.spaces import MAX_SUBS, N_STEPS, STEP_MINUTES, State, clip_score_diff
+from soccer_coach.mdp.spaces import STEP_MINUTES
 from soccer_coach.sim.baselines import BASELINES
-from soccer_coach.sim.demo import BASELINE_KO, FATIGUE_KO, describe, pad, typical_fatigue
 from soccer_coach.sim.history import DEFAULT_PATH, record_match
 from soccer_coach.sim.models import DEFAULT_MODEL, MODEL_NAMES, load_model
 from soccer_coach.sim.pitch import COLS, GOAL_ROWS, ROWS, US, Frame, MatchEngine
+from soccer_coach.sim.ui import (
+    BASELINE_KO,
+    FATIGUE_KO,
+    add_match_view_args,
+    describe,
+    pad,
+    parse_score,
+    resolve_match_view,
+    reward_unit,
+)
 from soccer_coach.solver.value_iteration import solve
+
+__all__ = [
+    "SIDE_LAYOUT_MIN_WIDTH",
+    "main",
+    "parse_score",
+    "play",
+    "render",
+    "render_panel",
+    "render_pitch",
+]
 
 LEARNED = {"learned": "model", "dqn": "dqn"}  # --coach name -> training method
 
@@ -51,7 +69,6 @@ PLAYER_FG = "\x1b[38;5;231m\x1b[1m"
 TIRED_FG = "\x1b[38;5;250m"
 BALL = "\x1b[38;5;226m\x1b[1m"
 BANNER = "\x1b[48;5;220m\x1b[38;5;16m\x1b[1m"
-DIM = "\x1b[2m"
 
 
 def _in_box(col: int, row: int) -> bool:
@@ -101,7 +118,7 @@ def render_panel(
     frame: Frame, scheme: RewardScheme, coach_name: str, color: bool, note: str = ""
 ) -> list[str]:
     s = frame.state
-    unit = "기대승점" if scheme is RewardScheme.LEAGUE else "기대보상"
+    unit = reward_unit(scheme)
     ours = sum(t.side == US for t in frame.tokens)
     theirs = len(frame.tokens) - ours
     lines = [
@@ -194,22 +211,10 @@ def play(
         out.flush()
 
 
-def parse_score(text: str) -> tuple[int, int]:
-    try:
-        ours, theirs = (int(x) for x in text.split("-"))
-    except ValueError as e:
-        raise argparse.ArgumentTypeError("score must look like 1-0") from e
-    if ours < 0 or theirs < 0:
-        raise argparse.ArgumentTypeError("goals cannot be negative")
-    return ours, theirs
-
-
 def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     parser = argparse.ArgumentParser(description="FM 스타일 실시간 경기 화면")
     parser.add_argument("--model", choices=MODEL_NAMES, default=DEFAULT_MODEL, help="전이 모델")
-    parser.add_argument("--scheme", choices=[s.value for s in RewardScheme], default="league")
     parser.add_argument("--seed", type=int, default=3)
-    parser.add_argument("--sub-cost", type=float, default=0.02)
     parser.add_argument("--coach", choices=["mdp", *LEARNED, *BASELINES], default="mdp")
     parser.add_argument("--weights", type=Path, help="학습 코치 가중치 (기본 runs/coach_*.npz)")
     parser.add_argument(
@@ -219,27 +224,11 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
         const=DEFAULT_PATH,
         help=f"경기를 기록해 학습 데이터로 쓴다 (기본 {DEFAULT_PATH})",
     )
-    parser.add_argument("--minute", type=int, default=0, help="시작 분 (5의 배수)")
-    parser.add_argument("--score", type=parse_score, default=(0, 0), help="시작 스코어, 예: 0-1")
-    parser.add_argument("--subs", type=int, default=MAX_SUBS, help="남은 교체 수")
-    parser.add_argument("--speed", type=float, default=1.0, help="재생 속도 배수")
-    parser.add_argument("--no-anim", action="store_true", help="애니메이션 없이 주요 장면만 출력")
-    parser.add_argument("--no-color", action="store_true")
-    parser.add_argument("--layout", choices=["auto", "side", "stack"], default="auto")
+    add_match_view_args(parser, default_speed=1.0)
     args = parser.parse_args(argv)
+    view = resolve_match_view(parser, args, out, min_side_width=SIDE_LAYOUT_MIN_WIDTH)
 
-    if args.minute % STEP_MINUTES or not 0 <= args.minute < N_STEPS * STEP_MINUTES:
-        parser.error(f"--minute must be a multiple of {STEP_MINUTES} in [0, 85]")
-    if not 0 <= args.subs <= MAX_SUBS:
-        parser.error(f"--subs must be in [0, {MAX_SUBS}]")
-
-    tty = out.isatty()
-    layout = args.layout
-    if layout == "auto":
-        wide = shutil.get_terminal_size().columns >= SIDE_LAYOUT_MIN_WIDTH
-        layout = "side" if wide or not tty else "stack"
-
-    scheme = RewardScheme(args.scheme)
+    scheme = view.scheme
     model = load_model(args.model)
     values = None  # only the MDP and rule coaches show the model's Q values (learned: own)
     advisor, note = None, ""
@@ -264,16 +253,13 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
         coach = policy if args.coach == "mdp" else BASELINES[args.coach]
         coach_name = "MDP" if args.coach == "mdp" else BASELINE_KO[args.coach]
 
-    t = args.minute // STEP_MINUTES
-    gf, ga = args.score
-    start = State(t, clip_score_diff(gf - ga), args.subs, 0, typical_fatigue(t))
     engine = MatchEngine(
         model,
         coach,
         values,
         seed=args.seed,
-        start=start,
-        goals=(gf, ga),
+        start=view.start,
+        goals=view.goals,
         sub_cost=args.sub_cost,
         advisor=advisor,
     )
@@ -281,9 +267,9 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
         engine.frames(),
         scheme,
         coach_name,
-        animate=tty and not args.no_anim,
-        color=tty and not args.no_color,
-        layout=layout,
+        animate=view.animate,
+        color=view.color,
+        layout=view.layout,
         speed=args.speed,
         note=note,
         out=out,

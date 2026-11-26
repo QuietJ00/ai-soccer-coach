@@ -6,7 +6,6 @@ import pytest
 
 from soccer_coach.mdp.reward import RewardScheme
 from soccer_coach.mdp.spaces import N_STEPS, Fatigue, State, SubType, clip_score_diff
-from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.sim.baselines import habitual_subs
 from soccer_coach.sim.live import main, parse_score, render
 from soccer_coach.sim.pitch import (
@@ -19,24 +18,33 @@ from soccer_coach.sim.pitch import (
     reduced_shape,
 )
 from soccer_coach.sim.simulate import simulate_match
-from soccer_coach.solver.value_iteration import solve
 
-MODEL = ToyTransitionModel()
-VALUES, POLICY = solve(MODEL, RewardScheme.LEAGUE, sub_cost=0.02)
+try:
+    from test_fixtures import cached_raw_models, cached_solution
+except ModuleNotFoundError:  # pragma: no cover
+    from tests.test_fixtures import cached_raw_models, cached_solution
 
 
-def run(seed, coach=POLICY, start=None, goals=None):
-    engine = MatchEngine(MODEL, coach, VALUES, seed=seed, start=start, goals=goals, sub_cost=0.02)
+def _toy_and_solution():
+    values, policy = cached_solution("toy", RewardScheme.LEAGUE, 0.02)
+    return cached_raw_models()["toy"], values, policy
+
+
+def run(seed, coach=None, start=None, goals=None):
+    model, values, policy = _toy_and_solution()
+    coach = policy if coach is None else coach
+    engine = MatchEngine(model, coach, values, seed=seed, start=start, goals=goals, sub_cost=0.02)
     return engine, list(engine.frames())
 
 
-@pytest.mark.parametrize("seed", range(8))
+@pytest.mark.parametrize("seed", [*range(8), 20])
 def test_trajectory_matches_simulate_match(seed):
+    model, _, policy = _toy_and_solution()
     engine, _ = run(seed)
-    assert engine.trajectory == simulate_match(MODEL, POLICY, random.Random(seed))
+    assert engine.trajectory == simulate_match(model, policy, random.Random(seed))
 
 
-@pytest.mark.parametrize("seed", range(8))
+@pytest.mark.parametrize("seed", [*range(8), 20])
 def test_frames_are_consistent_with_the_mdp(seed):
     engine, frames = run(seed)
     assert len(frames) == N_STEPS * TICKS_PER_STEP + 1
@@ -106,6 +114,17 @@ def test_scoreboard_matches_the_state_exactly(seed):
     for f in frames:
         if f.decision or f.final:
             assert f.goals_for - f.goals_against == f.state.score_diff
+
+
+@pytest.mark.parametrize("seed", [20, 36, 40])
+def test_seed_20_full_time_banner_and_scoreboard_agree(seed):
+    """Regression for R-01/R-28: clipped score_diff must never print '3:2 무승부'."""
+    _, frames = run(seed)
+    last = frames[-1]
+    gf, ga = last.goals_for, last.goals_against
+    expected = "승리" if gf > ga else "무승부" if gf == ga else "패배"
+    assert last.log[-1].endswith(f"경기 종료 ({gf}:{ga} {expected})")
+    assert last.banner == f"경기 종료 - {expected}"
 
 
 @pytest.mark.parametrize("man_adv", [-1, 1])

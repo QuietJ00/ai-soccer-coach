@@ -31,7 +31,12 @@ from soccer_coach.solver.expectimax import (
     score_leaf,
     v_star_leaf,
 )
-from soccer_coach.solver.value_iteration import q_value, solve
+from soccer_coach.solver.value_iteration import q_value
+
+try:
+    from test_fixtures import cached_solution
+except ModuleNotFoundError:  # pragma: no cover
+    from tests.test_fixtures import cached_solution
 
 SCHEME = RewardScheme.LEAGUE
 SUB_COST = 0.02
@@ -40,7 +45,7 @@ MODEL = ToyTransitionModel()
 
 @pytest.fixture(scope="module")
 def solution():
-    return solve(MODEL, SCHEME, SUB_COST)
+    return cached_solution("toy", SCHEME, SUB_COST)
 
 
 def late_states(t):

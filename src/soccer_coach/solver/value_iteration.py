@@ -8,11 +8,11 @@ from __future__ import annotations
 
 import functools
 from collections import defaultdict
-from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
 
+from soccer_coach.mdp.policy import PolicyLike, policy_fn
 from soccer_coach.mdp.reward import RewardScheme, step_reward, terminal_reward
 from soccer_coach.mdp.spaces import (
     MAN_ADV_VALUES,
@@ -33,7 +33,16 @@ from soccer_coach.mdp.spaces import (
 from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.mdp.transition import TransitionModel
 
-PolicyLike = Policy | Callable[[State], Action]
+__all__ = [
+    "CompiledModel",
+    "PolicyLike",
+    "action_preference",
+    "compile_model",
+    "evaluate_policy",
+    "q_value",
+    "solve",
+]
+
 N_ACTIONS_MAX = len(Stance) * len(SubType)  # legal actions of a state, at most
 _EPS = 1e-12
 
@@ -76,7 +85,7 @@ def evaluate_policy(
     model: TransitionModel, policy: PolicyLike, scheme: RewardScheme, sub_cost: float = 0.0
 ) -> Values:
     """V^pi(s): expected reward when following a fixed policy (lecture: policy evaluation)."""
-    act = policy.__getitem__ if isinstance(policy, dict) else policy
+    act = policy_fn(policy)
     c = compile_model(model)
     v = c.terminal_values(scheme)
     for t in reversed(range(N_STEPS)):
