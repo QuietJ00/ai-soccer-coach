@@ -68,6 +68,7 @@ def compute_online_data(
     sub_cost: float = 0.02,
     online_matches: int = 400,
     eval_every: int = 20,
+    n_bench: int = 40,
     seed: int = 0,
     opt_val: float | None = None,
     optimal: dict[State, Action] | None = None,
@@ -96,7 +97,7 @@ def compute_online_data(
         f"[online] Running OnlineCoach ({online_matches} matches: "
         "from-scratch, wrong-prior, correct-prior, same-seed)..."
     )
-    bench = Benchmark(scheme, sub_cost=sub_cost, n=40, seed=2024)
+    bench = Benchmark(scheme, sub_cost=sub_cost, n=n_bench, seed=2024)
     oracle_val = bench.oracle()
     nominal_val = bench.nominal()
     fixed_rule_idx = policy_index_of(chase_or_protect)
@@ -246,7 +247,7 @@ def compute_online_data(
 
     # 6. Per-opponent 40-team gap breakdown
     t0 = time.perf_counter()
-    print("[opponents] Evaluating 40 benchmark opponents...")
+    print(f"[opponents] Evaluating {n_bench} benchmark opponents...")
     nominal_idx = greedy_index(plan_tensor(toy_probs(env), scheme, sub_cost))
     online_idx = prior_wrong_coach.policy_index()
     scratch_idx = scratch_coach.policy_index()
