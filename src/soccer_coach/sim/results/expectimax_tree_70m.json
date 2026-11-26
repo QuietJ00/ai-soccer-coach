@@ -1,0 +1,2621 @@
+{
+ "state": {
+  "t": 14,
+  "minute": 70,
+  "score_diff": -1,
+  "subs_left": 3,
+  "man_adv": 0,
+  "fatigue": "HIGH"
+ },
+ "scheme": "league",
+ "sub_cost": 0.02,
+ "depth": 1,
+ "best": {
+  "v_star": {
+   "value": 0.24675590168437025,
+   "action": {
+    "stance": "ATTACKING",
+    "sub": "ATTACKING"
+   }
+  },
+  "score": {
+   "value": 0.06682175560918037,
+   "action": {
+    "stance": "ATTACKING",
+    "sub": "NONE"
+   }
+  }
+ },
+ "v_star": 0.24675590168437025,
+ "actions": [
+  {
+   "action": {
+    "stance": "BALANCED",
+    "sub": "NONE"
+   },
+   "step_reward": 0.0,
+   "q_v_star": 0.2244365402603875,
+   "q_score": 0.05232212615913671,
+   "outcomes": [
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 3,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.8660050335777536,
+     "v_star": 0.18945876628945402,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 3,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.07409141727238276,
+     "v_star": 0.013001890249026248,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 3,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.051903549149863615,
+     "v_star": 1.1077796734862149,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 3,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.003491955780555458,
+     "v_star": 0.10124787331346768,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 3,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.003491955780555458,
+     "v_star": 0.3050015969421763,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 3,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.000298755714807995,
+     "v_star": 0.005039452068890631,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 3,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.000298755714807995,
+     "v_star": 0.026645904531751745,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 3,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.00020928850463654684,
+     "v_star": 0.9262638754546368,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 3,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.00020928850463654684,
+     "v_star": 1.3442785318573809,
+     "score": 1.0
+    }
+   ]
+  },
+  {
+   "action": {
+    "stance": "BALANCED",
+    "sub": "LIKE_FOR_LIKE"
+   },
+   "step_reward": -0.02,
+   "q_v_star": 0.23386632671553395,
+   "q_score": 0.04070144081387399,
+   "outcomes": [
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.6934811242816599,
+     "v_star": 0.21519889119780145,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.17337028107041497,
+     "v_star": 0.18911854560359762,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.05194621228844991,
+     "v_star": 0.016695589130822808,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.0481726634298904,
+     "v_star": 1.1492225687273498,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.012986553072112477,
+     "v_star": 0.013001890249026248,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0120431658574726,
+     "v_star": 1.1059217136937833,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0027962948559744345,
+     "v_star": 0.11916257909705137,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0027962948559744345,
+     "v_star": 0.3337151405854733,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0006990737139936086,
+     "v_star": 0.10124787331346768,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0006990737139936086,
+     "v_star": 0.30308464958368264,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.000209460533421169,
+     "v_star": 0.006574291136444388,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.000209460533421169,
+     "v_star": 0.03334554354002435,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00019424461060439676,
+     "v_star": 0.9632873056180896,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00019424461060439676,
+     "v_star": 1.3911916271741984,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 5.236513335529225e-05,
+     "v_star": 0.005039452068890631,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 5.236513335529225e-05,
+     "v_star": 0.026645904531751745,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 4.856115265109919e-05,
+     "v_star": 0.9258690613610817,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 4.856115265109919e-05,
+     "v_star": 1.339022630037203,
+     "score": 1.0
+    }
+   ]
+  },
+  {
+   "action": {
+    "stance": "BALANCED",
+    "sub": "ATTACKING"
+   },
+   "step_reward": -0.02,
+   "q_v_star": 0.2369084708095844,
+   "q_score": 0.0458284738536804,
+   "outcomes": [
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.6823402821763708,
+     "v_star": 0.21519889119780145,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.1705850705440927,
+     "v_star": 0.18911854560359762,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.0590182409733485,
+     "v_star": 0.016695589130822808,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.05224147685028077,
+     "v_star": 1.1492225687273498,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.014754560243337125,
+     "v_star": 0.013001890249026248,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.013060369212570193,
+     "v_star": 1.1059217136937833,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0027513721055498824,
+     "v_star": 0.11916257909705137,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0027513721055498824,
+     "v_star": 0.3337151405854733,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0006878430263874706,
+     "v_star": 0.10124787331346768,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0006878430263874706,
+     "v_star": 0.30308464958368264,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00023797677811834074,
+     "v_star": 0.006574291136444388,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00023797677811834074,
+     "v_star": 0.03334554354002435,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0002106511163317773,
+     "v_star": 0.9632873056180896,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0002106511163317773,
+     "v_star": 1.3911916271741984,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 5.9494194529585186e-05,
+     "v_star": 0.005039452068890631,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 5.9494194529585186e-05,
+     "v_star": 0.026645904531751745,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 5.266277908294433e-05,
+     "v_star": 0.9258690613610817,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 5.266277908294433e-05,
+     "v_star": 1.339022630037203,
+     "score": 1.0
+    }
+   ]
+  },
+  {
+   "action": {
+    "stance": "BALANCED",
+    "sub": "DEFENSIVE"
+   },
+   "step_reward": -0.02,
+   "q_v_star": 0.2270974490812272,
+   "q_score": 0.032233200975996065,
+   "outcomes": [
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.704750607078466,
+     "v_star": 0.21519889119780145,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.1761876517696165,
+     "v_star": 0.18911854560359762,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.04739712462698357,
+     "v_star": 0.016695589130822808,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.04145226829455048,
+     "v_star": 1.1492225687273498,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.011849281156745892,
+     "v_star": 0.013001890249026248,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.01036306707363762,
+     "v_star": 1.1059217136937833,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0028417363188647828,
+     "v_star": 0.11916257909705137,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0028417363188647828,
+     "v_star": 0.3337151405854733,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0007104340797161957,
+     "v_star": 0.10124787331346768,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0007104340797161957,
+     "v_star": 0.30308464958368264,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00019111743801203052,
+     "v_star": 0.006574291136444388,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00019111743801203052,
+     "v_star": 0.03334554354002435,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00016714624312318742,
+     "v_star": 0.9632873056180896,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00016714624312318742,
+     "v_star": 1.3911916271741984,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 4.777935950300763e-05,
+     "v_star": 0.005039452068890631,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 4.777935950300763e-05,
+     "v_star": 0.026645904531751745,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 4.1786560780796856e-05,
+     "v_star": 0.9258690613610817,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 4.1786560780796856e-05,
+     "v_star": 1.339022630037203,
+     "score": 1.0
+    }
+   ]
+  },
+  {
+   "action": {
+    "stance": "DEFENSIVE",
+    "sub": "NONE"
+   },
+   "step_reward": 0.0,
+   "q_v_star": 0.2066463396002181,
+   "q_score": 0.029763130254589442,
+   "outcomes": [
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 3,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.9048399146433409,
+     "v_star": 0.18945876628945402,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 3,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.05763506014410639,
+     "v_star": 0.013001890249026248,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 3,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.029525025212552725,
+     "v_star": 1.1077796734862149,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 3,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0036485480429166973,
+     "v_star": 0.10124787331346768,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 3,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0036485480429166973,
+     "v_star": 0.3050015969421763,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 3,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.00023239943606494513,
+     "v_star": 0.005039452068890631,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 3,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.00023239943606494513,
+     "v_star": 0.026645904531751745,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 3,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.00011905252101835777,
+     "v_star": 0.9262638754546368,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 3,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.00011905252101835777,
+     "v_star": 1.3442785318573809,
+     "score": 1.0
+    }
+   ]
+  },
+  {
+   "action": {
+    "stance": "ATTACKING",
+    "sub": "NONE"
+   },
+   "step_reward": 0.0,
+   "q_v_star": 0.231356847964399,
+   "q_score": 0.06682175560918037,
+   "outcomes": [
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 3,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.8156787760949276,
+     "v_star": 0.18945876628945402,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 3,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.11003404234076551,
+     "v_star": 0.013001890249026248,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 3,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.06628718156430692,
+     "v_star": 1.1077796734862149,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 3,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0032890273229634177,
+     "v_star": 0.10124787331346768,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 3,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0032890273229634177,
+     "v_star": 0.3050015969421763,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 3,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.00044368565459986095,
+     "v_star": 0.005039452068890631,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 3,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.00044368565459986095,
+     "v_star": 0.026645904531751745,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 3,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0002672870224367215,
+     "v_star": 0.9262638754546368,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 3,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0002672870224367215,
+     "v_star": 1.3442785318573809,
+     "score": 1.0
+    }
+   ]
+  },
+  {
+   "action": {
+    "stance": "DEFENSIVE",
+    "sub": "LIKE_FOR_LIKE"
+   },
+   "step_reward": -0.02,
+   "q_v_star": 0.212286208563782,
+   "q_score": 0.014512981347171387,
+   "outcomes": [
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.7256870545734442,
+     "v_star": 0.21519889119780145,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.18142176364336104,
+     "v_star": 0.18911854560359762,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.04052344342944062,
+     "v_star": 0.016695589130822808,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.02738950199711521,
+     "v_star": 1.1492225687273498,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.010130860857360155,
+     "v_star": 0.013001890249026248,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0068473754992788025,
+     "v_star": 1.1059217136937833,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0029261574781187264,
+     "v_star": 0.11916257909705137,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0029261574781187264,
+     "v_star": 0.3337151405854733,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0007315393695296816,
+     "v_star": 0.10124787331346768,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0007315393695296816,
+     "v_star": 0.30308464958368264,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0001634009815703251,
+     "v_star": 0.006574291136444388,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0001634009815703251,
+     "v_star": 0.03334554354002435,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00011044154031094843,
+     "v_star": 0.9632873056180896,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00011044154031094843,
+     "v_star": 1.3911916271741984,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 4.085024539258127e-05,
+     "v_star": 0.005039452068890631,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 4.085024539258127e-05,
+     "v_star": 0.026645904531751745,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 2.7610385077737107e-05,
+     "v_star": 0.9258690613610817,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 2.7610385077737107e-05,
+     "v_star": 1.339022630037203,
+     "score": 1.0
+    }
+   ]
+  },
+  {
+   "action": {
+    "stance": "DEFENSIVE",
+    "sub": "ATTACKING"
+   },
+   "step_reward": -0.02,
+   "q_v_star": 0.21374779599230845,
+   "q_score": 0.01758608918738758,
+   "outcomes": [
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.7175297854986699,
+     "v_star": 0.21519889119780145,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.17938244637466746,
+     "v_star": 0.18911854560359762,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.046241894122219455,
+     "v_star": 0.016695589130822808,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.029828320379110786,
+     "v_star": 1.1492225687273498,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.011560473530554864,
+     "v_star": 0.013001890249026248,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.007457080094777697,
+     "v_star": 1.1059217136937833,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0028932652641075396,
+     "v_star": 0.11916257909705137,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0028932652641075396,
+     "v_star": 0.3337151405854733,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0007233163160268849,
+     "v_star": 0.10124787331346768,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0007233163160268849,
+     "v_star": 0.30308464958368264,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0001864592504928204,
+     "v_star": 0.006574291136444388,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0001864592504928204,
+     "v_star": 0.03334554354002435,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00012027548539964026,
+     "v_star": 0.9632873056180896,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00012027548539964026,
+     "v_star": 1.3911916271741984,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 4.66148126232051e-05,
+     "v_star": 0.005039452068890631,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 4.66148126232051e-05,
+     "v_star": 0.026645904531751745,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 3.0068871349910066e-05,
+     "v_star": 0.9258690613610817,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 3.0068871349910066e-05,
+     "v_star": 1.339022630037203,
+     "score": 1.0
+    }
+   ]
+  },
+  {
+   "action": {
+    "stance": "DEFENSIVE",
+    "sub": "DEFENSIVE"
+   },
+   "step_reward": -0.02,
+   "q_v_star": 0.208610199186525,
+   "q_score": 0.00957797610318311,
+   "outcomes": [
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.7333530341105472,
+     "v_star": 0.21519889119780145,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.1833382585276368,
+     "v_star": 0.18911854560359762,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.036773884053966706,
+     "v_star": 0.016695589130822808,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.023473081835486118,
+     "v_star": 1.1492225687273498,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.009193471013491676,
+     "v_star": 0.013001890249026248,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.005868270458871529,
+     "v_star": 1.1059217136937833,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.002957068685929626,
+     "v_star": 0.11916257909705137,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.002957068685929626,
+     "v_star": 0.3337151405854733,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0007392671714824064,
+     "v_star": 0.10124787331346768,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0007392671714824064,
+     "v_star": 0.30308464958368264,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00014828179054018835,
+     "v_star": 0.006574291136444388,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00014828179054018835,
+     "v_star": 0.03334554354002435,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 9.464952353018597e-05,
+     "v_star": 0.9632873056180896,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 9.464952353018597e-05,
+     "v_star": 1.3911916271741984,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 3.707044763504709e-05,
+     "v_star": 0.005039452068890631,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 3.707044763504709e-05,
+     "v_star": 0.026645904531751745,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 2.3662380882546492e-05,
+     "v_star": 0.9258690613610817,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 2.3662380882546492e-05,
+     "v_star": 1.339022630037203,
+     "score": 1.0
+    }
+   ]
+  },
+  {
+   "action": {
+    "stance": "ATTACKING",
+    "sub": "LIKE_FOR_LIKE"
+   },
+   "step_reward": -0.02,
+   "q_v_star": 0.24365160771029035,
+   "q_score": 0.057826785349079105,
+   "outcomes": [
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.6547306168395279,
+     "v_star": 0.21519889119780145,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.16368265420988198,
+     "v_star": 0.18911854560359762,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.07710604630744293,
+     "v_star": 0.016695589130822808,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.06176333685302918,
+     "v_star": 1.1492225687273498,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.019276511576860732,
+     "v_star": 0.013001890249026248,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.015440834213257294,
+     "v_star": 1.1059217136937833,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0026400428098368066,
+     "v_star": 0.11916257909705137,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0026400428098368066,
+     "v_star": 0.3337151405854733,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0006600107024592016,
+     "v_star": 0.10124787331346768,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0006600107024592016,
+     "v_star": 0.30308464958368264,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00031091147704614085,
+     "v_star": 0.006574291136444388,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00031091147704614085,
+     "v_star": 0.03334554354002435,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00024904571311705313,
+     "v_star": 0.9632873056180896,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00024904571311705313,
+     "v_star": 1.3911916271741984,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 7.772786926153521e-05,
+     "v_star": 0.005039452068890631,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 7.772786926153521e-05,
+     "v_star": 0.026645904531751745,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 6.226142827926328e-05,
+     "v_star": 0.9258690613610817,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 6.226142827926328e-05,
+     "v_star": 1.339022630037203,
+     "score": 1.0
+    }
+   ]
+  },
+  {
+   "action": {
+    "stance": "ATTACKING",
+    "sub": "ATTACKING"
+   },
+   "step_reward": -0.02,
+   "q_v_star": 0.24675590168437025,
+   "q_score": 0.06379997702045369,
+   "outcomes": [
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.6399523743052108,
+     "v_star": 0.21519889119780145,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.1599880935763027,
+     "v_star": 0.18911854560359762,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.08714396393135722,
+     "v_star": 0.016695589130822808,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.06650366176343205,
+     "v_star": 1.1492225687273498,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.021785990982839305,
+     "v_star": 0.013001890249026248,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.01662591544085801,
+     "v_star": 1.1059217136937833,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.002580453122198431,
+     "v_star": 0.11916257909705137,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.002580453122198431,
+     "v_star": 0.3337151405854733,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0006451132805496077,
+     "v_star": 0.10124787331346768,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.0006451132805496077,
+     "v_star": 0.30308464958368264,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0003513869513361178,
+     "v_star": 0.006574291136444388,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0003513869513361178,
+     "v_star": 0.03334554354002435,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0002681599264654518,
+     "v_star": 0.9632873056180896,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0002681599264654518,
+     "v_star": 1.3911916271741984,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 8.784673783402945e-05,
+     "v_star": 0.005039452068890631,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 8.784673783402945e-05,
+     "v_star": 0.026645904531751745,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 6.703998161636295e-05,
+     "v_star": 0.9258690613610817,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 6.703998161636295e-05,
+     "v_star": 1.339022630037203,
+     "score": 1.0
+    }
+   ]
+  },
+  {
+   "action": {
+    "stance": "ATTACKING",
+    "sub": "DEFENSIVE"
+   },
+   "step_reward": -0.02,
+   "q_v_star": 0.2354611124520987,
+   "q_score": 0.04735371771635416,
+   "outcomes": [
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.6694077344995525,
+     "v_star": 0.21519889119780145,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.16735193362488812,
+     "v_star": 0.18911854560359762,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.07074035512074894,
+     "v_star": 0.016695589130822808,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "MID"
+     },
+     "prob": 0.05345191037969866,
+     "v_star": 1.1492225687273498,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.017685088780187236,
+     "v_star": 0.013001890249026248,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 0,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.013362977594924665,
+     "v_star": 1.1059217136937833,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.002699224735885292,
+     "v_star": 0.11916257909705137,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.002699224735885292,
+     "v_star": 0.3337151405854733,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.000674806183971323,
+     "v_star": 0.10124787331346768,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -1,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 0.000674806183971323,
+     "v_star": 0.30308464958368264,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00028524336742237477,
+     "v_star": 0.006574291136444388,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.00028524336742237477,
+     "v_star": 0.03334554354002435,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0002155318966923333,
+     "v_star": 0.9632873056180896,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "MID"
+     },
+     "prob": 0.0002155318966923333,
+     "v_star": 1.3911916271741984,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 7.131084185559369e-05,
+     "v_star": 0.005039452068890631,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": -2,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 7.131084185559369e-05,
+     "v_star": 0.026645904531751745,
+     "score": 0.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": -1,
+      "fatigue": "HIGH"
+     },
+     "prob": 5.3882974173083323e-05,
+     "v_star": 0.9258690613610817,
+     "score": 1.0
+    },
+    {
+     "state": {
+      "t": 15,
+      "minute": 75,
+      "score_diff": 0,
+      "subs_left": 2,
+      "man_adv": 1,
+      "fatigue": "HIGH"
+     },
+     "prob": 5.3882974173083323e-05,
+     "v_star": 1.339022630037203,
+     "score": 1.0
+    }
+   ]
+  }
+ ]
+}
