@@ -28,7 +28,7 @@
 | `figures/data_cross_eval.png` | 정책(푼 모델·사람 규칙) × 평가 모델(`toy`/`data`/`hybrid`) 기대 승점 히트맵 (열 최고값 ★ 강조) | 5. MDP (p.31–32, p.74–75) Fixed Policy Evaluation · 6. ML (p.33) 모델 오지정 | 교란된 데이터 모델 정책(`π*_data`)은 Toy 모델에서 0.916점으로 급락해 모델 오지정의 위험을 보여준다. |
 | `figures/robust_tradeoff.png` | 혼합 가중치 `w_toy`(0–1)에 따른 평가 모델별 기대 승점 곡선, 최악값 곡선, 최고 사람 규칙 기준선, max-min 최적 `w*` | 2. Game 기대값 vs 최악값 기준 · 5. MDP 모델 불확실성 | `w_toy=0.75` 혼합 정책은 최악값 1.356점으로 모든 모델에서 최고 사람 규칙(최악값 1.259)을 상회한다. |
 | `figures/robust_regret.png` | 정책별 최대 Regret (`max_m [V*_m − V^π_m]`) 비교 막대 | 2. Game Minimax Regret · 5. MDP 모델 불확실성 | `w_toy=0.50` 혼합 정책의 최대 regret(0.209)은 Toy·Data 단일 모델 정책(0.450–0.462) 대비 절반 이하이며, Hybrid 정책(0.306)보다도 낮다. |
-| `figures/causal_graph.png` | 팀 실력(관측 안 됨, 점선)·점수 차·시간·전술·교체·체력·득점의 인과 그래프(DAG)와 뒷문 경로 강조 | 3. Bayes Net (1) p.34–43 조건부 독립 · (2) p.13, 17, 23 구조와 분해 | 관측 안 된 팀 실력과 ±2 클리핑 때문에 `전술 ← 점수 차 ← 팀 실력 → 득점` 뒷문 경로가 열려 회귀 계수가 교란된다. |
+| `figures/causal_graph.png` | 팀 실력(관측 안 됨, 점선)·실제 점수 차·시간·전술·교체·체력·득점의 인과 그래프(DAG)와 뒷문 경로 강조 | 3. Bayes Net (1) p.34–43 조건부 독립 · (2) p.13, 17, 23 구조와 분해 | 회귀가 실제 점수 차 대신 ±2 클리핑 관측치만 조건화해 실제 점수 차를 완전히 통제하지 못하므로 뒷문 경로의 잔여 교란이 남을 수 있다. |
 | `figures/causal_confounding_evidence.png` | StatsBomb 전술 계수(`stance:DEFENSIVE`, `stance:ATTACKING`)의 득점·실점 `exp(β)` 막대와 상식 기대 방향 화살표 | 3. Bayes Net 교란(Confounding) · 6. ML (p.33) 일반화와 한계 | 수비 전술의 득점 배수(×1.42)와 공격 전술의 실점 배수(×0.87)가 상식과 반대로 추정돼 인과적 전술 효과로 해석할 수 없다. |
 
 ---

@@ -72,11 +72,11 @@ CAUSAL_NODES: tuple[CausalNode, ...] = (
     ),
     CausalNode(
         key="score_diff",
-        label_ko="점수 차\n(±2로 클리핑)",
-        label_en="Score Diff\n(clipped ±2)",
+        label_ko="실제 점수 차\n(회귀: ±2 클리핑)",
+        label_en="True Score Diff\n(reg: clipped ±2)",
         x=0.35,
         y=0.61,
-        w=0.16,
+        w=0.175,
         h=0.105,
         observed=True,
         role="state",
@@ -151,8 +151,8 @@ CAUSAL_EDGES: tuple[CausalEdge, ...] = (
         "goals",
         kind="backdoor",
         rad=-0.12,
-        label_ko="뒷문 경로 2\n(관측 안 된 교란)",
-        label_en="Backdoor 2\n(unobserved confounder)",
+        label_ko="뒷문 경로 2\n(팀 실력 경유)",
+        label_en="Backdoor 2\n(via team strength)",
         label_offset=(0.055, 0.045),
     ),
     CausalEdge("score_diff", "stance", kind="backdoor", rad=0.0),
@@ -324,10 +324,10 @@ def plot_causal_graph(title: str = "") -> Figure:
         color="#1A202C",
     )
     subtitle = label(
-        "점수 차를 조건으로 넣어도 관측 안 된 '팀 실력'과 ±2 클리핑 때문에 "
-        "뒷문 경로가 열려 회귀 계수가 교란된다",
-        "Even conditioning on clipped score diff, unobserved team strength "
-        "keeps backdoor paths open",
+        "회귀는 실제 점수 차가 아닌 ±2 클리핑 관측치만 조건화해 "
+        "실제 점수 차를 완전히 통제하지 못하므로 뒷문 경로의 잔여 교란이 남을 수 있다",
+        "Regression conditions only on ±2 clipped score diff rather than true score diff, "
+        "leaving residual confounding along backdoor paths",
     )
     ax.text(0.5, 0.905, subtitle, ha="center", va="center", fontsize=9.4, color="#4A5568")
 
@@ -354,8 +354,9 @@ def plot_causal_graph(title: str = "") -> Figure:
             color="#C53030",
             linewidth=2.3,
             label=label(
-                "뒷문 경로: 전술 ← 점수 차 → 득점 / 전술 ← 점수 차 ← 팀 실력 → 득점",
-                "Backdoor paths: Stance ← Score → Goals & Stance ← Score ← Strength → Goals",
+                "뒷문 경로: 전술 ← 실제 점수 차 → 득점 / 전술 ← 실제 점수 차 ← 팀 실력 → 득점",
+                "Backdoor paths: Stance ← True Score → Goals & "
+                "Stance ← True Score ← Strength → Goals",
             ),
         ),
         Line2D(
