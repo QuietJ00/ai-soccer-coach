@@ -246,7 +246,6 @@ def test_committed_artifacts_share_scoring_provenance_and_test_split():
         assert "red_cards_for" not in poisson["input_sha256_columns"]
         assert "red_cards_for" in poisson["frequency_input_sha256_columns"]
         assert poisson["frequency_input_sha256"] != poisson["input_sha256"]
-        assert poisson["legacy_full_table_sha256"] != poisson["input_sha256"]
 
 
 def test_coefficients_are_copied_and_read_only(tmp_path):

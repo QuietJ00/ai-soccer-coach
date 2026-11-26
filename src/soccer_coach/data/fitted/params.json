@@ -1192,7 +1192,6 @@
       "habitual_subs": 1.2628863812900004,
       "chase_or_protect": 1.2830080636019103
     },
-    "legacy_full_table_sha256": "7af5af22a1da312c496498bee439f0030bd9d75fdc79bcccbe6e377a9e3f54a7",
     "input_sha256_columns": [
       "match_id",
       "team",
