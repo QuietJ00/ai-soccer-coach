@@ -210,10 +210,17 @@ def _summarize_learning(data_dir: Path) -> dict[str, Any]:
     return out
 
 
+def _summarize_cross_eval(cross_eval_csv: Path) -> dict[tuple[str, str], float] | None:
+    """Read cross-evaluation lookup table from cross_eval.csv if present."""
+    cross_rows = _read_csv_rows(cross_eval_csv)
+    if cross_rows is None:
+        return None
+    return {(row["policy"], row["eval_model"]): float(row["value"]) for row in cross_rows}
+
+
 def _summarize_data_model(
     params_path: Path,
     hybrid_params_path: Path,
-    cross_eval_csv: Path,
 ) -> dict[str, Any] | None:
     """Extract match split, test LL, and key coefficient stats from fitted params."""
     params = _read_json(params_path)
@@ -240,12 +247,6 @@ def _summarize_data_model(
         if "hybrid" in h_ll:
             hybrid_test_ll = float(h_ll["hybrid"])
 
-    cross_lookup: dict[tuple[str, str], float] = {}
-    cross_rows = _read_csv_rows(cross_eval_csv)
-    if cross_rows is not None:
-        for row in cross_rows:
-            cross_lookup[(row["policy"], row["eval_model"])] = float(row["value"])
-
     return {
         "train_matches": train_m,
         "held_out_matches": held_m,
@@ -260,7 +261,6 @@ def _summarize_data_model(
         "def_for_ci": boot_ci.get("stance:DEFENSIVE", {}).get("for"),
         "def_against": float(coef_mult.get("stance:DEFENSIVE", {}).get("against", 0.0)),
         "data_optimal_val": float(policy_vals["optimal"]) if "optimal" in policy_vals else None,
-        "cross_lookup": cross_lookup,
     }
 
 
@@ -363,7 +363,8 @@ def build_interim_slides(
     toy = _compute_toy_metrics(sub_cost=sub_cost)
     sub_sens = _summarize_sub_cost(resolved_data_dir)
     learning = _summarize_learning(resolved_data_dir)
-    data_model = _summarize_data_model(resolved_params, resolved_hybrid, resolved_cross)
+    data_model = _summarize_data_model(resolved_params, resolved_hybrid)
+    cross_lookup = _summarize_cross_eval(resolved_cross)
     robust = _summarize_robustness(resolved_robust)
 
     p: ToyParams = toy["params"]
@@ -619,43 +620,43 @@ def build_interim_slides(
     onl = learning["online"]
     ovf = learning["overfitting"]
     refs = learning["references"]
-    if mvd is not None and onl is not None and ovf is not None:
-        ref_str = ""
+
+    if mvd is not None:
+        mvd_bullet = (
+            f"신경망 비교({mvd['episodes']:,}경기): 5분마다 라벨이 생기는 Model-Based는 "
+            f"{mvd['mb_value']:.3f}점(최적 일치율 {mvd['mb_agreement']:.1f}%)으로 "
+            f"DQN({mvd['dqn_value']:.3f}점, {mvd['dqn_agreement']:.1f}%)보다 "
+            "훨씬 빠르게 수렴한다."
+        )
+    else:
+        mvd_bullet = f"신경망 비교(Model-Based vs DQN): {PENDING_TEXT}."
+
+    if onl is not None:
         if refs is not None:
             ref_str = (
                 f" (벤치마크 기준선: 고정 규칙 {refs['bench_fixed_rule']:.3f}, "
                 f"기본 MDP {refs['bench_nominal']:.3f}, Oracle {refs['bench_oracle']:.3f})"
             )
-        learning_bullets = [
-            (
-                f"신경망 비교({mvd['episodes']:,}경기): 5분마다 라벨이 생기는 Model-Based는 "
-                f"{mvd['mb_value']:.3f}점(최적 일치율 {mvd['mb_agreement']:.1f}%)으로 "
-                f"DQN({mvd['dqn_value']:.3f}점, {mvd['dqn_agreement']:.1f}%)보다 "
-                "훨씬 빠르게 수렴한다."
-            ),
-            (
-                f"온라인 학습(OnlineCoach): 처음엔 무지({onl['start_value']:.3f}점)에서 출발해 "
-                f"랜덤 상대와 {onl['end_matches']}경기 학습하며 40팀 held-out 최고 "
-                f"{onl['peak_value']:.3f}점까지 상승한다{ref_str}."
-            ),
-            (
-                f"과적합 검증({ovf['matches']}경기): 같은 상대·seed만 반복하면 40팀 held-out이 "
-                f"{ovf['same_heldout']:.3f}점에 정체되어 랜덤 상대 학습"
-                f"({ovf['random_heldout']:.3f}점) 대비 일반화가 크게 떨어진다."
-            ),
-        ]
+        else:
+            ref_str = f" (벤치마크 기준선: {PENDING_TEXT})"
+        onl_bullet = (
+            f"온라인 학습(OnlineCoach): 처음엔 무지({onl['start_value']:.3f}점)에서 출발해 "
+            f"랜덤 상대와 {onl['end_matches']}경기 학습하며 40팀 held-out 최고 "
+            f"{onl['peak_value']:.3f}점까지 상승한다{ref_str}."
+        )
     else:
-        learning_bullets = [
-            f"학습 코치(Model-Based vs DQN, 온라인 일반화, 과적합) 정량 요약: {PENDING_TEXT}.",
-            (
-                "5분마다 전이 라벨을 받는 Model-Based 학습과 최종 승점만 받는 "
-                "Model-Free DQN의 샘플 효율을 비교한다."
-            ),
-            (
-                "랜덤 상대 학습과 단일 상대 반복 학습을 40팀 held-out 벤치마크로 "
-                "비교해 과적합을 확인한다."
-            ),
-        ]
+        onl_bullet = f"온라인 학습(OnlineCoach): {PENDING_TEXT}."
+
+    if ovf is not None:
+        ovf_bullet = (
+            f"과적합 검증({ovf['matches']}경기): 같은 상대·seed만 반복하면 40팀 held-out이 "
+            f"{ovf['same_heldout']:.3f}점에 정체되어 랜덤 상대 학습"
+            f"({ovf['random_heldout']:.3f}점) 대비 일반화가 크게 떨어진다."
+        )
+    else:
+        ovf_bullet = f"과적합 검증(랜덤 상대 vs 단일 상대): {PENDING_TEXT}."
+
+    learning_bullets = [mvd_bullet, onl_bullet, ovf_bullet]
 
     slide_7 = _format_slide(
         number=7,
@@ -694,7 +695,7 @@ def build_interim_slides(
         hybrid_part = (
             f", hybrid {data_model['hybrid_test_ll']:.5f}"
             if data_model["hybrid_test_ll"] is not None
-            else ""
+            else f", hybrid {PENDING_TEXT}"
         )
         data_bullets = [
             (
@@ -787,6 +788,23 @@ def build_interim_slides(
                 "급락하므로, 혼합 모델 기반 강건 정책이 실질적 절충안이 된다."
             ),
         ]
+        mm_label = f"w_toy={mm['w_toy']} 혼합 정책" if mm["w_toy"] else f"`{mm_name}` 정책"
+        mr_label = f"w_toy={mr['w_toy']} 혼합 정책" if mr["w_toy"] else f"`{mr_name}` 정책"
+        robust_notes = [
+            (
+                "Toy 모델과 StatsBomb 데이터 모델 중 어느 쪽도 완벽한 참 모델이 "
+                "아니므로, 2강 Game의 최악값 기준을 도입했습니다."
+            ),
+            (
+                f"왼쪽 그림처럼 {mm_label}은 세 모델 중 어디서 평가해도 "
+                f"최악값 {mm['worst']:.3f}점으로 {rule_part}보다 높은 성능을 보장합니다."
+            ),
+            (
+                f"오른쪽 그림처럼 최대 regret을 최소화하는 기준에서는 {mr_label}이 "
+                f"최대 regret {mr['max_regret']:.3f}점으로 단일 모델 정책 대비 "
+                "위험을 크게 낮춥니다."
+            ),
+        ]
     else:
         robust_bullets = [
             f"모델 불확실성 및 강건 정책 정량 요약: {PENDING_TEXT}.",
@@ -795,6 +813,20 @@ def build_interim_slides(
                 "트레이드오프를 분석한다."
             ),
             "Minimax regret 기준으로 단일 모델 정책 대비 모델 오지정 위험 감소를 검증한다.",
+        ]
+        robust_notes = [
+            (
+                "Toy 모델과 StatsBomb 데이터 모델 중 어느 쪽도 완벽한 참 모델이 "
+                "아니므로, 2강 Game의 최악값 기준을 도입했습니다."
+            ),
+            (
+                f"왼쪽 그림의 Max-Min 혼합 가중치와 최악값 정량 수치는 {PENDING_TEXT} "
+                "상태이며, 결과 파일이 준비되면 자동 채워집니다."
+            ),
+            (
+                f"오른쪽 그림의 Minimax Regret 최적 가중치와 단일 모델 대비 위험 감소폭도 "
+                f"{PENDING_TEXT} 상태입니다."
+            ),
         ]
 
     slide_9 = _format_slide(
@@ -809,27 +841,15 @@ def build_interim_slides(
             ("정책별 최대 Regret 비교 막대그래프", "figures/robust_regret.png"),
         ],
         bullets=robust_bullets,
-        notes=[
-            (
-                "Toy 모델과 StatsBomb 데이터 모델 중 어느 쪽도 완벽한 참 모델이 "
-                "아니므로, 2강 Game의 최악값 기준을 도입했습니다."
-            ),
-            (
-                "왼쪽 그림처럼 w_toy=0.75 혼합 정책은 세 모델 중 어디서 평가해도 "
-                "최고 사람 규칙보다 높은 최악값을 보장합니다."
-            ),
-            (
-                "오른쪽 그림처럼 최대 regret을 최소화하는 기준에서는 w_toy=0.50이 "
-                "양 극단 단일 모델 정책보다 위험을 절반 이하로 낮춥니다."
-            ),
-        ],
+        notes=robust_notes,
     )
 
     # Slide 10: 한계와 다음 단계
-    cross_drop_str = ""
-    if data_model is not None and ("pi_star_data", "toy") in data_model["cross_lookup"]:
-        drop_val = data_model["cross_lookup"][("pi_star_data", "toy")]
+    if cross_lookup is not None and ("pi_star_data", "toy") in cross_lookup:
+        drop_val = cross_lookup[("pi_star_data", "toy")]
         cross_drop_str = f" (예: π*_data를 Toy에서 평가하면 {drop_val:.3f}점으로 급락)"
+    else:
+        cross_drop_str = f" (교차 평가 {PENDING_TEXT})"
 
     opp = learning["opponents"]
     if opp is not None:

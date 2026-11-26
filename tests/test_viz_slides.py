@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import re
+import shutil
 from pathlib import Path
+
+import pytest
 
 from soccer_coach.mdp.reward import RewardScheme
 from soccer_coach.mdp.spaces import initial_state
 from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.solver.value_iteration import solve
 from soccer_coach.viz.slides import (
+    DEFAULT_DATA_DIR,
     DEFAULT_OUTPUT,
     PENDING_TEXT,
     build_interim_slides,
@@ -103,3 +107,80 @@ def test_generate_interim_slides_writes_file(tmp_path: Path) -> None:
     generated = out.read_text(encoding="utf-8")
     assert DEFAULT_OUTPUT.is_file()
     assert DEFAULT_OUTPUT.read_text(encoding="utf-8") == generated
+
+
+def test_missing_hybrid_or_cross_eval_individually_marks_pending(tmp_path: Path) -> None:
+    """Omitting only params_hybrid.json or only cross_eval.csv shows '결과 대기'."""
+    md_no_hybrid = build_interim_slides(hybrid_params_path=tmp_path / "missing_hybrid.json")
+    slides_no_hybrid = _split_slides(md_no_hybrid)
+    assert f"hybrid {PENDING_TEXT}" in slides_no_hybrid[7]  # Slide 8
+
+    md_no_cross = build_interim_slides(cross_eval_csv=tmp_path / "missing_cross.csv")
+    slides_no_cross = _split_slides(md_no_cross)
+    assert f"교차 평가 {PENDING_TEXT}" in slides_no_cross[9]  # Slide 10
+
+
+@pytest.mark.parametrize(
+    ("missing_csv", "slide_num"),
+    [
+        ("sub_cost_sensitivity.csv", 6),
+        ("model_vs_dqn.csv", 7),
+        ("online_learning.csv", 7),
+        ("overfitting.csv", 7),
+        ("references.csv", 7),
+        ("opponent_performance.csv", 10),
+    ],
+)
+def test_missing_single_data_csv_marks_pending(
+    tmp_path: Path, missing_csv: str, slide_num: int
+) -> None:
+    """Removing any single CSV from data_dir marks that slide with '결과 대기'."""
+    copied_dir = tmp_path / "data"
+    shutil.copytree(DEFAULT_DATA_DIR, copied_dir)
+    target = copied_dir / missing_csv
+    if target.exists():
+        target.unlink()
+
+    md = build_interim_slides(data_dir=copied_dir)
+    slides = _split_slides(md)
+    assert PENDING_TEXT in slides[slide_num - 1], (
+        f"Slide {slide_num} should show {PENDING_TEXT} when {missing_csv} is missing"
+    )
+
+
+def test_slide9_notes_follow_robust_csv_and_fallback_when_missing(tmp_path: Path) -> None:
+    """Slide 9 speaker notes reflect robust_eval.csv dynamically and degrade when missing."""
+    # Missing robust_eval.csv: notes must say '결과 대기' and not hardcode 0.75/0.50.
+    md_missing = build_interim_slides(robust_eval_csv=tmp_path / "missing_robust.csv")
+    slide9_missing = _split_slides(md_missing)[8]
+    note_section = slide9_missing.split("Note:", maxsplit=1)[1]
+    assert PENDING_TEXT in note_section
+    assert "0.75" not in slide9_missing
+    assert "0.50" not in slide9_missing
+
+    # Custom robust_eval.csv with different winning weights: notes must update to match.
+    custom_csv = tmp_path / "custom_robust.csv"
+    custom_csv.write_text(
+        "\n".join(
+            [
+                "policy,solved_on,w_toy,eval_model,value,regret",
+                'mix_w0.25,"mix(toy,data)",0.25,toy,1.390000,0.200000',
+                'mix_w0.25,"mix(toy,data)",0.25,data,1.380000,0.220000',
+                'mix_w0.80,"mix(toy,data)",0.80,toy,1.340000,0.050000',
+                'mix_w0.80,"mix(toy,data)",0.80,data,1.350000,0.080000',
+                "chase_or_protect,rule,,toy,1.250000,0.300000",
+                "chase_or_protect,rule,,data,1.260000,0.310000",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    md_custom = build_interim_slides(robust_eval_csv=custom_csv)
+    slide9_custom = _split_slides(md_custom)[8]
+    note_custom = slide9_custom.split("Note:", maxsplit=1)[1]
+    assert "w_toy=0.25" in note_custom
+    assert "w_toy=0.80" in note_custom
+    assert "1.380" in note_custom
+    assert "0.080" in note_custom
+    assert "0.75" not in slide9_custom
+    assert "0.50" not in slide9_custom
