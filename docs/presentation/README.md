@@ -1,6 +1,6 @@
 # 발표 자료 및 시각화 그림 목록 (COSE361 AI Soccer Coach)
 
-이 디렉터리는 중간보고서(`notebooks/interim_report.ipynb`) 및 최종 발표에 사용하는 모든 그림(`figures/*.png`)과 학습 곡선 원천 데이터(`data/*.csv`)를 보관한다.
+이 디렉터리는 중간보고서(`notebooks/interim_report.ipynb`), 중간보고(11/30) 발표 슬라이드 원고([`interim_slides.md`](interim_slides.md)), 및 최종 발표에 사용하는 모든 그림(`figures/*.png`)과 학습 곡선 원천 데이터(`data/*.csv`)를 보관한다.
 
 ## 1. 그림 목록 표
 
@@ -59,6 +59,9 @@
 
 # 이슈 #45: 모델 불확실성·강건성 그림 3종 (~1초)
 .venv/bin/python -m soccer_coach.viz.robustness
+
+# 이슈 #51: 중간보고(11/30) 발표 슬라이드 원고 생성 (~1초)
+.venv/bin/python -m soccer_coach.viz.slides
 
 # 3단계: 학습 곡선 CSV에서 그림만 빠르게 재생성 (~2초)
 .venv/bin/python -m soccer_coach.viz.learning
