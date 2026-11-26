@@ -1,6 +1,10 @@
+import random
 from collections import defaultdict
 
-from soccer_coach.mdp.reward import RewardScheme
+import numpy as np
+import pytest
+
+from soccer_coach.mdp.reward import RewardScheme, step_reward, terminal_reward
 from soccer_coach.mdp.spaces import (
     N_STEPS,
     Action,
@@ -8,9 +12,15 @@ from soccer_coach.mdp.spaces import (
     Stance,
     State,
     SubType,
+    all_states,
     clip_score_diff,
     initial_state,
+    legal_actions,
 )
+from soccer_coach.mdp.toy_model import ToyTransitionModel
+from soccer_coach.sim.baselines import BASELINES
+from soccer_coach.sim.opponents import random_opponent
+from soccer_coach.solver import value_iteration as vi
 from soccer_coach.solver.value_iteration import evaluate_policy, solve
 
 
@@ -71,3 +81,78 @@ def test_optimal_beats_or_ties_any_fixed_policy():
         assert values[s0] >= fixed[s0] - 1e-9
     assert abs(evaluate_policy(MODEL, policy, RewardScheme.LEAGUE)[s0] - values[s0]) < 1e-9
     assert 0 <= values[s0] <= 3
+
+
+# --- vectorised backend (#60): bit-identical to the plain loop ---------------------------
+
+
+def _reference(model, scheme, sub_cost, policy=None):
+    """The original dict loop (q = R + sum(p * V)), for comparison."""
+    by_t = defaultdict(list)
+    for s in all_states():
+        by_t[s.t].append(s)
+    values = {s: terminal_reward(s.score_diff, scheme) for s in by_t[N_STEPS]}
+    best = {}
+    for t in reversed(range(N_STEPS)):
+        for s in by_t[t]:
+            if policy is not None:
+                a = policy(s)
+                values[s] = step_reward(a, sub_cost) + sum(
+                    p * values[n] for n, p in model.outcomes(s, a)
+                )
+                continue
+            best_q, best_a = float("-inf"), None
+            for a in sorted(legal_actions(s), key=vi.action_preference):
+                q = step_reward(a, sub_cost) + sum(p * values[n] for n, p in model.outcomes(s, a))
+                if q > best_q + 1e-12:
+                    best_q, best_a = q, a
+            values[s], best[s] = best_q, best_a
+    return values, best
+
+
+@pytest.mark.parametrize("scheme", list(RewardScheme))
+def test_vectorised_solve_and_evaluate_are_bit_identical(scheme):
+    for model in (MODEL, ToyTransitionModel(random_opponent(random.Random(9)).params())):
+        values, policy = solve(model, scheme, 0.02)
+        ref_values, ref_policy = _reference(model, scheme, 0.02)
+        assert values == ref_values and policy == ref_policy
+        for rule in BASELINES.values():
+            assert (
+                evaluate_policy(model, rule, scheme, 0.02)
+                == _reference(model, scheme, 0.02, rule)[0]
+            )
+
+
+def test_float_sum_replicates_python_sum():
+    rng = np.random.default_rng(0)
+    x = rng.random((500, 18)) * 10.0 ** rng.integers(-6, 3, (500, 18))
+    x[:, 12:] = 0.0  # padding
+    assert vi._float_sum(x).tolist() == [sum(row.tolist()) for row in x]
+
+
+def test_numpy_probabilities_use_plain_summation():
+    class NumpyProbs:
+        def outcomes(self, s, a):
+            return [(nxt, np.float64(p)) for nxt, p in MODEL.outcomes(s, a)]
+
+    model = NumpyProbs()
+    values, policy = solve(model, RewardScheme.LEAGUE, 0.02)
+    ref_values, ref_policy = _reference(model, RewardScheme.LEAGUE, 0.02)
+    assert values == ref_values and policy == ref_policy
+
+
+def test_toy_models_compile_once_per_parameters():
+    a = vi.compile_model(ToyTransitionModel())
+    assert vi.compile_model(ToyTransitionModel()) is a
+    other = ToyTransitionModel(random_opponent(random.Random(1)).params())
+    assert vi.compile_model(other) is not a
+    compiled = vi.CompiledModel(MODEL)
+    assert vi.compile_model(compiled) is compiled
+
+
+def test_illegal_policy_action_is_left_to_the_model():
+    def always_sub(s):
+        return Action(Stance.BALANCED, SubType.ATTACKING)
+
+    with pytest.raises(ValueError):  # the toy model refuses a substitution with none left
+        evaluate_policy(ToyTransitionModel(), always_sub, RewardScheme.LEAGUE, 0.02)

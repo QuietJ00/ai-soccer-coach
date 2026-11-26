@@ -241,7 +241,7 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
 
     scheme = RewardScheme(args.scheme)
     model = load_model(args.model)
-    values, policy = solve(model, scheme, sub_cost=args.sub_cost)
+    values = None  # only the MDP and rule coaches show the model's Q values (learned: own)
     advisor, note = None, ""
     if args.coach in LEARNED:
         from soccer_coach.solver.train import default_weights, load_coach
@@ -260,6 +260,7 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
         coach_name = f"학습({'model-based' if args.coach == 'learned' else 'DQN'})"
         note = f"코치 추정치, {int(loaded.meta.get('matches', 0))}경기 학습"
     else:
+        values, policy = solve(model, scheme, sub_cost=args.sub_cost)
         coach = policy if args.coach == "mdp" else BASELINES[args.coach]
         coach_name = "MDP" if args.coach == "mdp" else BASELINE_KO[args.coach]
 
