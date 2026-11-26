@@ -39,6 +39,8 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from soccer_coach.data.events import event_clock
+from soccer_coach.data.events import event_name as _name
 from soccer_coach.mdp.spaces import N_STEPS, STEP_MINUTES, Stance, SubType
 
 _POSITION_LINES = {
@@ -104,10 +106,6 @@ _POSITION_IDS = {
 }
 
 
-def _name(value: Any) -> str:
-    return value.get("name", "") if isinstance(value, Mapping) else str(value or "")
-
-
 def position_line(position: Any) -> int | None:
     """Map a raw position object/name/ID to a line; Substitute/unknown is missing."""
     if isinstance(position, Mapping):
@@ -132,14 +130,6 @@ def aggregate_substitutions(line_changes: Sequence[int]) -> SubType:
     if change < 0:
         return SubType.DEFENSIVE
     return SubType.LIKE_FOR_LIKE
-
-
-def classify_substitution(outgoing: Any, incoming: Any) -> SubType:
-    """Classify a known position pair; callers must expose missing-role fallbacks."""
-    before, after = position_line(outgoing), position_line(incoming)
-    if before is None or after is None:
-        raise ValueError("both substitution positions must be known")
-    return aggregate_substitutions([after - before])
 
 
 def _roles(event: Mapping[str, Any]) -> list[tuple[int, int]]:
@@ -269,14 +259,7 @@ def interval_formations(
     interval, future shifts cannot affect the label (MDP p.29/36).
     """
 
-    def clock(event: Mapping[str, Any]) -> tuple[int, float, int]:
-        return (
-            int(event["period"]),
-            float(event.get("minute", 0)) + float(event.get("second", 0)) / 60,
-            int(event.get("index", 0)),
-        )
-
-    ordered = sorted((event for event in events if event.get("period") in (1, 2)), key=clock)
+    ordered = sorted((event for event in events if event.get("period") in (1, 2)), key=event_clock)
     starting: dict[str, Formation | None] = dict.fromkeys(teams)
     initialized: set[str] = set()
     shifts = []
@@ -284,7 +267,7 @@ def interval_formations(
         team, kind = _name(event.get("team")), _name(event.get("type"))
         if team not in starting:
             continue
-        if kind == "Starting XI" and clock(event)[:2] == (1, 0.0) and team not in initialized:
+        if kind == "Starting XI" and event_clock(event)[:2] == (1, 0.0) and team not in initialized:
             starting[team] = formation_from_tactics(event.get("tactics", {}))
             initialized.add(team)
         elif kind == "Tactical Shift":
@@ -294,7 +277,7 @@ def interval_formations(
     cursor = 0
     for t in range(N_STEPS):
         boundary = (1 if t < N_STEPS // 2 else 2, float(t * STEP_MINUTES))
-        while cursor < len(shifts) and clock(shifts[cursor])[:2] <= boundary:
+        while cursor < len(shifts) and event_clock(shifts[cursor])[:2] <= boundary:
             event = shifts[cursor]
             current[_name(event["team"])] = formation_from_tactics(event.get("tactics", {}))
             cursor += 1

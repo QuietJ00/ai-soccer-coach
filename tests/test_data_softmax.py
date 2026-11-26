@@ -335,3 +335,47 @@ def test_report_describes_zero_log_odds_as_unchanged(interval_table):
     text = render_report(SoftmaxModel(beta), report)
     assert "scoring odds unchanged; conceding odds unchanged" in text
     assert "scoring odds higher; conceding odds lower" in text
+
+
+def test_blas_newton_hessian_matches_finite_difference_gradient(monkeypatch):
+    rng = np.random.default_rng(65)
+    x = np.column_stack((np.ones(120), rng.normal(size=(120, 3))))
+    y = rng.choice(3, size=len(x), p=[0.2, 0.3, 0.5])
+    l2 = 2.3
+    beta = np.zeros((x.shape[1], 2))
+    counts = np.bincount(y, minlength=3)
+    beta[0] = np.log(counts[:2] / counts[2])
+    penalty = np.full_like(beta, l2)
+    penalty[0] = 0
+
+    def gradient(flat):
+        coefficients = flat.reshape(beta.shape)
+        p = predict_probabilities(x, coefficients)[:, :2]
+        return (x.T @ (p - np.eye(3)[y, :2]) + penalty * coefficients).ravel()
+
+    step = np.eye(beta.size) * 1e-5
+    numerical = np.column_stack(
+        [(gradient(beta.ravel() + d) - gradient(beta.ravel() - d)) / 2e-5 for d in step]
+    )
+    original = np.linalg.lstsq
+    checked = []
+
+    def inspect(hessian, score, **kwargs):
+        if not checked:
+            np.testing.assert_allclose(hessian, numerical, atol=2e-8, rtol=2e-8)
+            np.testing.assert_allclose(score, gradient(beta.ravel()), atol=1e-12)
+            checked.append(True)
+        return original(hessian, score, **kwargs)
+
+    monkeypatch.setattr(np.linalg, "lstsq", inspect)
+    fit_softmax(x, y, l2=l2)
+    assert checked
+
+
+def test_committed_softmax_ll_report_is_preserved():
+    from soccer_coach.data.softmax_model import DEFAULT_OUTPUT, render_report
+
+    model = SoftmaxModel.load()
+    assert render_report(model, model.metadata) == DEFAULT_OUTPUT.with_name(
+        "REPORT_SOFTMAX.md"
+    ).read_text(encoding="utf-8")

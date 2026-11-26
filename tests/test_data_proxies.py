@@ -9,7 +9,6 @@ pd = pytest.importorskip("pandas", reason="install .[data,dev] to run data tests
 
 from soccer_coach.data.proxies import (  # noqa: E402
     aggregate_substitutions,
-    classify_substitution,
     completed_final_third_pass,
     formation_from_tactics,
     parse_formation,
@@ -36,7 +35,10 @@ def test_all_position_line_pairs(before, after):
         if after > before
         else SubType.DEFENSIVE
     )
-    assert classify_substitution(LINES[before], LINES[after]) == expected
+    assert (
+        aggregate_substitutions([position_line(LINES[after]) - position_line(LINES[before])])
+        == expected
+    )
 
 
 def test_position_ids_and_role_conventions():
@@ -52,8 +54,7 @@ def test_position_ids_and_role_conventions():
     assert position_line("Center Attacking Midfield") == 2
     assert position_line("Left Wing") == 3
     assert position_line({"id": 0, "name": "Substitute"}) is None
-    with pytest.raises(ValueError, match="positions must be known"):
-        classify_substitution("Substitute", "Center Back")
+    assert position_line("Substitute") is None
 
 
 @pytest.mark.parametrize("position", [True, False, {"id": True}, {"id": False}])

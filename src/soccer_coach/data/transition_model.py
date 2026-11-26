@@ -21,12 +21,12 @@ from __future__ import annotations
 
 import json
 import math
-from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
+from soccer_coach.data.serialization import write_json
 from soccer_coach.mdp.spaces import (
     N_STEPS,
     Action,
@@ -130,6 +130,13 @@ class DataTransitionModel:
                 if any((self.fatigue_probabilities[f, :, sub, n] != 0).any() for n in impossible):
                     raise ValueError("fatigue probabilities violate one-level/reset support")
         self.metadata = dict(metadata or {})
+        # Prediction configuration is fixed with the read-only parameter arrays;
+        # later metadata updates attach reports without changing this model.
+        self._include_actions = self.metadata.get("feature_set") != "state_only"
+        self._outcome_cache: dict[
+            tuple[bool, int, int, Fatigue, Action],
+            tuple[tuple[int, int, Fatigue, float], ...],
+        ] = {}
 
     @staticmethod
     def _array(value: Any, shape: tuple[int, ...], name: str) -> np.ndarray:
@@ -141,9 +148,7 @@ class DataTransitionModel:
 
     def goal_rates(self, state: State, action: Action) -> tuple[float, float]:
         """Return expected goals for/against in one five-minute decision step."""
-        x = features(
-            state, action, include_actions=self.metadata.get("feature_set") != "state_only"
-        )
+        x = features(state, action, include_actions=self._include_actions)
         return tuple(
             math.exp(max(-30.0, min(30.0, float(x @ coef))))
             for coef in (self.coef_for, self.coef_against)
@@ -156,6 +161,21 @@ class DataTransitionModel:
         substituted = action.sub is not SubType.NONE
         if substituted and state.subs_left == 0:
             raise ValueError("no substitutions left")
+        # Only the half, score, manpower, fatigue and action affect the merged
+        # distribution: 1,080 keys rather than 51,030 legal state/action pairs.
+        key = (state.t >= N_STEPS // 2, state.score_diff, state.man_adv, state.fatigue, action)
+        try:
+            transitions = self._outcome_cache[key]
+        except KeyError:
+            transitions = self._distribution(state, action)
+            self._outcome_cache[key] = transitions
+        t, subs = state.t + 1, state.subs_left - substituted
+        return [(State(t, score, subs, man, fatigue), p) for score, man, fatigue, p in transitions]
+
+    def _distribution(
+        self, state: State, action: Action
+    ) -> tuple[tuple[int, int, Fatigue, float], ...]:
+        """Cache plain tuples; materialize time and substitution counts per call."""
         us, them = (-math.expm1(-rate) for rate in self.goal_rates(state, action))
         goals = (
             (0, (1 - us) * (1 - them) + us * them),
@@ -163,9 +183,9 @@ class DataTransitionModel:
             (-1, (1 - us) * them),
         )
         fatigues = self.fatigue_probabilities[
-            int(state.fatigue), int(state.t >= N_STEPS // 2), int(substituted)
+            int(state.fatigue), int(state.t >= N_STEPS // 2), int(action.sub is not SubType.NONE)
         ]
-        merged: dict[State, float] = defaultdict(float)
+        merged: dict[tuple[int, int, Fatigue], float] = {}
         for diff, pg in goals:
             for f, pf in enumerate(fatigues):
                 if pf == 0:
@@ -174,15 +194,13 @@ class DataTransitionModel:
                     probability = float(pg * pf * pr)
                     if probability == 0:
                         continue
-                    nxt = State(
-                        state.t + 1,
+                    nxt = (
                         clip_score_diff(state.score_diff + diff),
-                        state.subs_left - substituted,
                         max(-1, min(1, state.man_adv + red)),
                         Fatigue(f),
                     )
-                    merged[nxt] += probability
-        return list(merged.items())
+                    merged[nxt] = merged.get(nxt, 0.0) + probability
+        return tuple((*nxt, probability) for nxt, probability in merged.items())
 
     def save(self, path: str | Path) -> None:
         """Persist versioned, self-describing JSON without any raw observations."""
@@ -195,13 +213,7 @@ class DataTransitionModel:
             "red_probabilities": self.red_probabilities.tolist(),
             "metadata": self.metadata,
         }
-        target = Path(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        temporary = target.with_suffix(target.suffix + ".tmp")
-        temporary.write_text(
-            json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8"
-        )
-        temporary.replace(target)
+        write_json(path, payload)
 
     @classmethod
     def load(cls, path: str | Path = DEFAULT_PARAMS) -> DataTransitionModel:
