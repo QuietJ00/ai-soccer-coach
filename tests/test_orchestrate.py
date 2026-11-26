@@ -14,6 +14,10 @@ orch = importlib.util.module_from_spec(_spec)
 # @dataclass looks the module up in sys.modules (Python ≤3.12), so register it first.
 sys.modules[_spec.name] = orch
 _spec.loader.exec_module(orch)
+# the Job and planner code live in scripts/orchestrator/: patch the names where they are used
+orch_job = sys.modules["orchestrator.job"]
+orch_runners = sys.modules["orchestrator.runners"]
+orch_planner = sys.modules["orchestrator.planner"]
 
 
 def test_slugify_drops_area_tag_and_punctuation():
@@ -316,12 +320,12 @@ def test_run_agent_reliably_waits_then_retries(tmp_path, monkeypatch):
 
     waits = []
     monkeypatch.setattr(job, "run_agent", fake_run)
-    monkeypatch.setattr(orch, "notify", lambda msg: None)
-    monkeypatch.setattr(orch, "wait_for_runner", lambda *a, **k: waits.append(a[0]) or True)
+    monkeypatch.setattr(orch_job, "notify", lambda msg: None)
+    monkeypatch.setattr(orch_job, "wait_for_runner", lambda *a, **k: waits.append(a[0]) or True)
     assert job.run_agent_reliably("claude", "p", "43-review1", read_only=True) == "VERDICT: APPROVE"
     assert tags == ["43-review1", "43-review1-retry1"] and waits == ["claude"]
 
-    monkeypatch.setattr(orch, "wait_for_runner", lambda *a, **k: False)
+    monkeypatch.setattr(orch_job, "wait_for_runner", lambda *a, **k: False)
     replies = iter([("limit", "hit your limit")])
     with pytest.raises(orch.RunnerUnavailable):
         job.run_agent_reliably("claude", "p", "43-review1", read_only=True)
@@ -367,7 +371,7 @@ def _make_job(tmp_path, *, auto_merge=False, reviewer="claude", max_fix=1, max_r
 
 def test_job_pipeline_build_failure_and_blocked(tmp_path, monkeypatch):
     pushed = []
-    monkeypatch.setattr(orch, "sh", lambda cmd, *a, **k: pushed.append(tuple(cmd)))
+    monkeypatch.setattr(orch_job, "sh", lambda cmd, *a, **k: pushed.append(tuple(cmd)))
     issue = {"number": 10, "title": "[data] Fit"}
 
     job = _make_job(tmp_path)
@@ -397,7 +401,9 @@ def test_job_pipeline_reviewer_none_review_and_auto_merge(tmp_path, monkeypatch)
     r1 = job_no_rev.pipeline(issue, "codex/11-fit", "", {"pr": "", "status": ""})
     assert r1["pr"] == "https://example/pr/11" and "리뷰 생략" in r1["status"]
 
-    # auto_merge=True + resume=True with existing PR: passes check_first=True, runs review + merge
+    # auto_merge=True + resume=True with existing PR: passes check_first=True, pushes, runs
+    # review + merge
+    monkeypatch.setattr(orch_job, "sh", lambda cmd, *a, **k: None)
     job_auto = _make_job(tmp_path, auto_merge=True)
     seen_check_first = []
 
@@ -417,9 +423,9 @@ def test_job_pipeline_reviewer_none_review_and_auto_merge(tmp_path, monkeypatch)
 
 
 def test_job_merge_loop_ci_fix_rebase_and_failures(tmp_path, monkeypatch):
-    monkeypatch.setattr(orch, "notify", lambda _msg: None)
+    monkeypatch.setattr(orch_job, "notify", lambda _msg: None)
     pushes = []
-    monkeypatch.setattr(orch, "sh", lambda cmd, *a, **k: pushes.append(tuple(cmd)))
+    monkeypatch.setattr(orch_job, "sh", lambda cmd, *a, **k: pushes.append(tuple(cmd)))
     issue = {"number": 12, "title": "[data] Fit"}
 
     # 1) CI fails once -> build_until_green fixes -> push -> CI passes -> merge conflicts once ->
@@ -432,9 +438,12 @@ def test_job_merge_loop_ci_fix_rebase_and_failures(tmp_path, monkeypatch):
     monkeypatch.setattr(job, "build_until_green", lambda *_a: builds.append(True) or True)
     monkeypatch.setattr(job, "try_merge", lambda _pr: next(merges))
     monkeypatch.setattr(job, "rebase_onto_main", lambda: True)
+    reviews = []
+    monkeypatch.setattr(job, "review_loop", lambda *a: reviews.append(a) or (True, "리뷰 통과"))
     merged, status = job.merge_loop(issue, "codex/12-fit", "", "https://example/pr/12")
     assert merged is True and status == "자동 머지됨"
     assert len(builds) == 1 and ("git", "push") in pushes
+    assert len(reviews) == 1  # the CI fix was reviewed again before merging
     assert (tmp_path / "codex-12-ci1.md").is_file()
 
     # 2) CI timeout never merges
@@ -449,6 +458,7 @@ def test_job_merge_loop_ci_fix_rebase_and_failures(tmp_path, monkeypatch):
     job_red = _make_job(tmp_path, auto_merge=True, max_fix=1)
     monkeypatch.setattr(job_red, "wait_ci", lambda _pr: ("fail", "boom"))
     monkeypatch.setattr(job_red, "build_until_green", lambda *_a: True)
+    monkeypatch.setattr(job_red, "review_loop", lambda *a: (True, "리뷰 통과"))
     ok_red, msg_red = job_red.merge_loop(issue, "codex/12-fit", "", "pr")
     assert not ok_red and "CI 실패가 계속됨" in msg_red
 
@@ -466,7 +476,7 @@ def test_job_review_loop_changes_then_approve(tmp_path, monkeypatch):
         stdout = "diff --git a/x b/x"
 
     cmds = []
-    monkeypatch.setattr(orch, "sh", lambda cmd, *a, **k: cmds.append(tuple(cmd)) or Proc())
+    monkeypatch.setattr(orch_job, "sh", lambda cmd, *a, **k: cmds.append(tuple(cmd)) or Proc())
     job = _make_job(tmp_path, max_review=2)
     replies = iter(["x.py:1 — bug — fix\nVERDICT: CHANGES", "문제 없음\nVERDICT: APPROVE"])
     monkeypatch.setattr(job, "run_agent_reliably", lambda *a, **k: next(replies))
@@ -474,3 +484,96 @@ def test_job_review_loop_changes_then_approve(tmp_path, monkeypatch):
     ok, status = job.review_loop({"number": 15, "title": "t"}, "codex/15-t", "", "pr15")
     assert ok is True and "리뷰 통과" in status
     assert ("git", "push") in cmds
+
+
+# --- #63 (R-05) -----------------------------------------------------------------------------
+
+
+def test_ci_fix_that_is_not_approved_is_never_merged(tmp_path, monkeypatch):
+    monkeypatch.setattr(orch_job, "notify", lambda _msg: None)
+    monkeypatch.setattr(orch_job, "sh", lambda cmd, *a, **k: None)
+    job = _make_job(tmp_path, auto_merge=True, max_fix=2)
+    monkeypatch.setattr(job, "wait_ci", lambda _pr: ("fail", "boom"))
+    monkeypatch.setattr(job, "build_until_green", lambda *_a: True)
+    monkeypatch.setattr(job, "review_loop", lambda *a: (False, "수정 요청"))
+    merges = []
+    monkeypatch.setattr(job, "try_merge", lambda pr: merges.append(pr) or (True, ""))
+    ok, status = job.merge_loop({"number": 13, "title": "t"}, "codex/13-t", "", "pr13")
+    assert not ok and "CI 수정 후 리뷰" in status and merges == []
+
+
+def test_resumed_job_pushes_before_reviewing_an_open_pr(tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(orch_job, "sh", lambda cmd, *a, **k: calls.append(("sh", tuple(cmd))))
+    job = _make_job(tmp_path)
+    monkeypatch.setattr(job, "build_until_green", lambda *a, **k: True)
+    monkeypatch.setattr(job, "open_pr", lambda _issue: calls.append(("open_pr",)) or "new")
+    monkeypatch.setattr(
+        job, "review_loop", lambda *a: calls.append(("review", a[3])) or (True, "리뷰 통과")
+    )
+    res = job.pipeline(
+        {"number": 14, "title": "t"}, "codex/14-t", "", {"pr": "pr14", "status": ""}, resume=True
+    )
+    assert res["pr"] == "pr14"
+    assert calls == [("sh", ("git", "push", "-u", "origin", "HEAD")), ("review", "pr14")]
+
+
+def test_ping_uses_its_own_file_and_reads_codex_output(tmp_path, monkeypatch):
+    seen = []
+
+    class Proc:
+        stdout = "session log without the answer"
+        stderr = ""
+        returncode = 0
+
+    def fake_sh(argv, cwd, **k):
+        last = Path(argv[argv.index("-o") + 1])
+        seen.append(last)
+        last.write_text("PONG", encoding="utf-8")
+        return Proc()
+
+    monkeypatch.setattr(orch_runners, "sh", fake_sh)
+    assert orch_runners.ping_runner("codex", tmp_path, tmp_path / ".git", dict(orch.DEFAULT_MODELS))
+    assert orch_runners.ping_runner("codex", tmp_path, tmp_path / ".git", dict(orch.DEFAULT_MODELS))
+    assert len(set(seen)) == 2 and not any(p.exists() for p in seen)  # per call, cleaned up
+
+
+def test_planner_stops_without_claude_cli(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(orch_planner.shutil, "which", lambda _name: None)
+    ctx = orch.Ctx(
+        main_repo=tmp_path,
+        worktrees=tmp_path,
+        prompt_dir=tmp_path,
+        log_dir=tmp_path,
+        dry_run=False,
+        timeout=1,
+        max_budget_usd=None,
+    )
+    assert orch.plan_next_issues(ctx, ["codex"], 1, 1) is None
+    assert "claude CLI가 없어" in capsys.readouterr().out
+
+
+def test_dry_run_prompt_names_the_runner(tmp_path):
+    job = orch.Job(
+        orch.Ctx(
+            main_repo=tmp_path,
+            worktrees=tmp_path,
+            prompt_dir=tmp_path,
+            log_dir=tmp_path,
+            dry_run=True,
+            timeout=1,
+            max_budget_usd=None,
+        ),
+        "claude",
+        "agy",
+        "codex",
+        max_issues=1,
+        max_fix=1,
+        max_review=1,
+        only=[],
+    )
+    job.handle({"number": 5, "title": "[sim] x", "body": ""}, "")
+    prompt = (tmp_path / "claude-5-build1.prompt.md").read_text(encoding="utf-8")
+    assert prompt == orch.author_prompt(
+        "claude", {"number": 5, "title": "[sim] x", "body": ""}, "claude/5-x", "", runner="agy"
+    )
