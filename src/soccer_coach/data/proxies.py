@@ -111,7 +111,12 @@ def _name(value: Any) -> str:
 def position_line(position: Any) -> int | None:
     """Map a raw position object/name/ID to a line; Substitute/unknown is missing."""
     if isinstance(position, Mapping):
-        return _POSITION_LINES.get(position.get("name"), _POSITION_IDS.get(position.get("id")))
+        name = position.get("name")
+        return (
+            _POSITION_LINES[name] if name in _POSITION_LINES else position_line(position.get("id"))
+        )
+    if isinstance(position, bool):
+        return None
     if isinstance(position, int):
         return _POSITION_IDS.get(position)
     return _POSITION_LINES.get(position)
@@ -238,7 +243,7 @@ def formation_from_tactics(tactics: Mapping[str, Any]) -> Formation | None:
             position_line(position) == 3
             or _name(position)
             in {"Right Attacking Midfield", "Center Attacking Midfield", "Left Attacking Midfield"}
-            or (isinstance(position, Mapping) and position.get("id") in (18, 19, 20))
+            or (position.get("id") if isinstance(position, Mapping) else position) in (18, 19, 20)
             for position in positions
         )
         return Formation(code, attackers, "lineup_roles")

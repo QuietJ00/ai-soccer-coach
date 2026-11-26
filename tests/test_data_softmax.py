@@ -221,3 +221,118 @@ def test_cli_missing_data_exits_with_instructions_without_writing(tmp_path, caps
     main(["--input", str(tmp_path / "missing.csv"), "--output", str(tmp_path / "softmax.json")])
     assert "No local interval data" in capsys.readouterr().out
     assert not (tmp_path / "softmax.json").exists()
+
+
+def test_committed_softmax_parameters_load_offline():
+    model = SoftmaxModel.load()
+    state = State(10, -1, 2, 1, Fatigue.HIGH)
+    for stance in Stance:
+        probabilities = model.predict(state, Action(stance, SubType.NONE))
+        assert np.isfinite(probabilities).all()
+        assert (probabilities >= 0).all()
+        assert probabilities.sum() == pytest.approx(1)
+    assert len(model.metadata["split_match_ids"]["test"]) == 35
+    assert not model.coefficients.flags.writeable
+
+
+def test_committed_artifacts_share_scoring_provenance_and_test_split():
+    from soccer_coach.data.transition_model import DEFAULT_PARAMS, DataTransitionModel
+
+    softmax = SoftmaxModel.load().metadata
+    for filename in ("params.json", "params_hybrid.json"):
+        poisson = DataTransitionModel.load(DEFAULT_PARAMS.with_name(filename)).metadata
+        for key in ("input_sha256", "input_sha256_columns", "split_match_ids"):
+            assert poisson[key] == softmax[key]
+        assert "red_cards_for" not in poisson["input_sha256_columns"]
+        assert "red_cards_for" in poisson["frequency_input_sha256_columns"]
+        assert poisson["frequency_input_sha256"] != poisson["input_sha256"]
+        assert poisson["legacy_full_table_sha256"] != poisson["input_sha256"]
+
+
+def test_coefficients_are_copied_and_read_only(tmp_path):
+    beta = np.zeros((len(FEATURE_NAMES), 2))
+    model = SoftmaxModel(beta)
+    beta[0, 0] = 10
+    assert model.coefficients[0, 0] == 0
+    with pytest.raises(ValueError, match="read-only"):
+        model.coefficients[0, 0] = np.nan
+    path = tmp_path / "softmax.json"
+    model.save(path)
+    assert not path.with_suffix(".json.tmp").exists()
+    assert not SoftmaxModel.load(path).coefficients.flags.writeable
+
+
+def test_save_preserves_existing_file_on_serialization_or_replace_failure(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    path = tmp_path / "softmax.json"
+    model = SoftmaxModel(np.zeros((len(FEATURE_NAMES), 2)))
+    model.save(path)
+    original = path.read_bytes()
+    model.metadata["invalid"] = np.nan
+    with pytest.raises(ValueError):
+        model.save(path)
+    assert path.read_bytes() == original
+    model.metadata.clear()
+
+    def fail_replace(temporary, target):
+        assert temporary != target == path
+        assert json.loads(temporary.read_text())["coefficients"] == model.coefficients.tolist()
+        raise OSError("replacement failed")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    with pytest.raises(OSError, match="replacement failed"):
+        model.save(path)
+    assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize("missing", ["match_id", "team", "t", "subs_left", "sub_type", "goals_for"])
+def test_pipeline_rejects_missing_columns_before_hashing_or_filtering(interval_table, missing):
+    from soccer_coach.data.softmax_model import train_pipeline
+
+    with pytest.raises(ValueError, match="missing columns"):
+        train_pipeline(interval_table.drop(columns=missing))
+
+
+@pytest.mark.parametrize("table", [None, [], {}, np.ones((2, 2))])
+def test_pipeline_rejects_non_dataframe_inputs(table):
+    from soccer_coach.data.softmax_model import train_pipeline
+
+    with pytest.raises(ValueError, match="DataFrame"):
+        train_pipeline(table)
+
+
+def test_pipeline_excludes_exhausted_substitutions_before_split_and_fit(interval_table):
+    import pandas as pd
+
+    from soccer_coach.data.fit import input_provenance
+    from soccer_coach.data.softmax_model import train_pipeline
+
+    options = dict(l2_grid=(1.0,), poisson_l2_grid=(1.0,))
+    clean, expected = train_pipeline(interval_table, **options)
+    exceptional = interval_table.iloc[:1].assign(
+        match_id=999,
+        subs_left=0,
+        sub_type="ATTACKING",
+        xg_for=1000,
+        goals_for=1000,
+    )
+    table = pd.concat([interval_table, exceptional], ignore_index=True)
+    model, report = train_pipeline(table, **options)
+    assert report["excluded_exhausted_substitution_rows"] == 1
+    for key in ("split_match_ids", "sizes", "poisson_selected", "selected_l2", "test_ll"):
+        assert report[key] == expected[key]
+    np.testing.assert_array_equal(model.coefficients, clean.coefficients)
+    assert report["input_sha256"] == input_provenance(table)["input_sha256"]
+    assert report["input_sha256"] != expected["input_sha256"]
+
+
+def test_report_describes_zero_log_odds_as_unchanged(interval_table):
+    from soccer_coach.data.softmax_model import render_report, train_pipeline
+
+    _, report = train_pipeline(interval_table, l2_grid=(1.0,), poisson_l2_grid=(1.0,))
+    beta = np.zeros((len(FEATURE_NAMES), 2))
+    beta[FEATURE_NAMES.index("stance:DEFENSIVE")] = [0.1, -0.1]
+    text = render_report(SoftmaxModel(beta), report)
+    assert "scoring odds unchanged; conceding odds unchanged" in text
+    assert "scoring odds higher; conceding odds lower" in text

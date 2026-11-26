@@ -12,6 +12,7 @@ from soccer_coach.data.statsbomb import (  # noqa: E402 -- optional data extra c
     COLUMNS,
     Competition,
     StatsBombCache,
+    _bin,
     build_intervals,
     calibrate_fatigue_thresholds,
     events_to_intervals,
@@ -71,6 +72,52 @@ def events():
 
 def table(events, **kwargs):
     return events_to_intervals(events, match_id=42, teams=("Home", "Away"), **kwargs)
+
+
+@pytest.mark.parametrize(
+    "period,minute,expected", [(1, -1, 0), (1, 48, 8), (2, -1, 9), (2, 40, 9), (2, 93, 17)]
+)
+def test_event_bins_stay_within_their_half(period, minute, expected):
+    assert _bin(event("Shot", minute, period=period)) == expected
+
+
+def test_anomalous_early_second_half_goal_is_not_assigned_to_first_half(events):
+    fixture = events[:2] + [event("Own Goal For", 40, period=2)]
+    home = table(fixture).query("team == 'Home'").set_index("t")
+    assert home.loc[:8, "goals_for"].sum() == 0
+    assert home.loc[9, "goals_for"] == 1
+
+
+def test_seconds_order_events_before_index_and_respect_interval_boundaries(events):
+    # The replacement's red must follow his arrival even with reversed input/index order.
+    fixture = events[:2] + [
+        event(
+            "Bad Behaviour",
+            10,
+            second=20,
+            index=1,
+            player={"id": 11},
+            bad_behaviour={"card": {"name": "Red Card"}},
+        ),
+        event(
+            "Substitution",
+            10,
+            second=10,
+            index=2,
+            player={"id": 1},
+            substitution={"replacement": {"id": 11}},
+        ),
+        event("Own Goal For", 4, second=59),
+        event("Own Goal For", 5, second=1),
+    ]
+    home = table(fixture).query("team == 'Home'").set_index("t")
+    assert home.loc[1, "score_diff"] == 1  # 5:01 is still in the future at 5:00
+    assert home.loc[2, "score_diff"] == 2
+    assert home.loc[2, "subs_left"] == 5
+    assert home.loc[3, "subs_left"] == 4
+    assert home.loc[2, "red_cards_for"] == 1
+    assert home.loc[2, "man_adv"] == 0
+    assert home.loc[3, "man_adv"] == -1
 
 
 def test_intervals_start_before_events_and_mirror_opponents(events):

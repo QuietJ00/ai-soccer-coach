@@ -47,12 +47,28 @@ def test_position_ids_and_role_conventions():
             else (1 if identity <= 8 else 3 if identity in (17, 21, 22, 23, 24, 25) else 2)
         )
         assert position_line({"id": identity}) == expected
+        assert position_line(identity) == expected
     assert position_line("Right Wing Back") == 1
     assert position_line("Center Attacking Midfield") == 2
     assert position_line("Left Wing") == 3
     assert position_line({"id": 0, "name": "Substitute"}) is None
     with pytest.raises(ValueError, match="positions must be known"):
         classify_substitution("Substitute", "Center Back")
+
+
+@pytest.mark.parametrize("position", [True, False, {"id": True}, {"id": False}])
+def test_boolean_position_ids_are_unknown(position):
+    assert position_line(position) is None
+
+
+@pytest.mark.parametrize("identity", [18, 19, 20])
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_integer_attacking_midfield_roles_count_as_attackers(identity, wrapped):
+    shape = formation_from_tactics(
+        {"formation": 4231, "lineup": [{"position": {"id": identity} if wrapped else identity}]}
+    )
+    assert shape.attackers == 1
+    assert shape.count_source == "lineup_roles"
 
 
 @pytest.mark.parametrize(

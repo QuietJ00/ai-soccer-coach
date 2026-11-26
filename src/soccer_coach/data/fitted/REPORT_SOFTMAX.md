@@ -1,7 +1,8 @@
 # Softmax versus Poisson score-change comparison
 
 Source: local StatsBomb Open Data interval table (no network).
-Input SHA256: `291cbe1527d0dfa575f467880c28d2dbc93d4c1339aa39197cefd25abdd9fdd2`.
+Input SHA256: `cd8275228c8207baff5a8f57d4dc9a1493b9a27f907880660299c5ad05408d4d`.
+Input SHA256 covers canonical shared scoring/state columns before row exclusion (including fatigue_minutes when supplied), not diagnostic or red-card columns.
 Whole-match 70/15/15 split, seed=42; reuses data.fit.split_matches.
 
 | Split | Matches | Team intervals | Both scored excluded | Scored intervals |
@@ -27,7 +28,7 @@ L2 multiplies the summed likelihood; intercepts are unpenalized. No-goals is the
 | 1000 | -0.491323 |
 | 10000 | -0.492016 |
 
-Poisson independently reproduces the existing count-LL selection: target=xg, L2=10, fatigue cutoffs=(40.0, 70.0); held-out count LL=-0.519453. It fits all valid training rows, including both-score rows, with training-only xG calibration. The original target/L2/cutoff grid and criterion are preserved rather than retuned to favor the new metric. Softmax shares its selected fatigue cutoffs and full x(s,a), including the post-substitution fatigue reset. The constant uses retained training class frequencies. No saved Poisson parameters are changed.
+Poisson independently reproduces the existing count-LL selection: target=xg, L2=10, fatigue cutoffs=[40.0, 70.0]; held-out count LL=-0.519453. It fits all valid training rows, including both-score rows, with training-only xG calibration. The original target/L2/cutoff grid and criterion are preserved rather than retuned to favor the new metric. Softmax shares its selected fatigue cutoffs and full x(s,a), including the post-substitution fatigue reset. The constant uses retained training class frequencies. No saved Poisson parameters are changed.
 
 | Model | Held-out mean categorical LL | Test mean categorical LL |
 |---|---:|---:|

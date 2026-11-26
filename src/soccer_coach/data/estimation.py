@@ -55,7 +55,13 @@ def fit_poisson(
         raise ValueError("design must be finite with an intercept in its first column")
     if not np.isfinite(y).all() or (y < 0).any():
         raise ValueError("targets must be finite and nonnegative")
-    if not math.isfinite(l2) or l2 < 0 or tolerance <= 0 or max_iterations < 1:
+    if (
+        not math.isfinite(l2)
+        or l2 < 0
+        or not math.isfinite(tolerance)
+        or tolerance <= 0
+        or max_iterations < 1
+    ):
         raise ValueError("invalid L2 strength or convergence settings")
     centre = np.zeros(x.shape[1]) if prior_mean is None else np.asarray(prior_mean, dtype=float)
     if centre.shape != (x.shape[1],) or not np.isfinite(centre).all():
