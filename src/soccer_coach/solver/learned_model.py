@@ -53,7 +53,7 @@ from soccer_coach.solver.dqn import (
     random_start,
 )
 from soccer_coach.solver.nn import MLP, Adam
-from soccer_coach.solver.value_iteration import evaluate_policy, solve
+from soccer_coach.solver.value_iteration import action_preference, evaluate_policy, solve
 
 # Domain assumption: how many substitutions are left limits what the coach may do, but
 # does not change what happens on the pitch in the next 5 minutes. Leaving those two
@@ -144,6 +144,8 @@ def fit_model(
     The learning rate decays to `lr_end`: the planner reacts to probability errors of a
     few tenths of a percent, so the last weights must not jitter.
     """
+    if len(transitions) == 0:
+        raise ValueError("fit_model needs at least one transition")
     rng = np.random.default_rng(seed)
     s_idx = np.array([TABLE.index[s] for s, _, _, _ in transitions])
     a_idx = np.array([ACTION_INDEX[a] for _, a, _, _ in transitions])
@@ -320,9 +322,21 @@ def plan_tensor(
     return q
 
 
+_TIE_EPS = 1e-12  # same tolerance as value_iteration
+# action indices in value_iteration's tie-break order (BALANCED / no substitution first)
+_PREFERRED = np.array(sorted(range(N_ACTIONS), key=lambda k: action_preference(ACTIONS[k])))
+
+
 def greedy_index(q: np.ndarray) -> np.ndarray:
-    """Best action index per grid cell (the policy of a Q tensor)."""
-    return q.argmax(axis=-1)
+    """Best action index per grid cell (the policy of a Q tensor).
+
+    Actions within 1e-12 of the best are ties, broken like `value_iteration.solve`:
+    towards BALANCED stance and no substitution. A raw argmax would pick ACTIONS[0]
+    (DEFENSIVE / no sub) whenever Q values are equal, e.g. for an untrained coach.
+    """
+    ordered = q[..., _PREFERRED]
+    best = ordered.max(axis=-1, keepdims=True)
+    return _PREFERRED[np.argmax(ordered >= best - _TIE_EPS, axis=-1)]
 
 
 def kickoff_value(q: np.ndarray, policy: np.ndarray | None = None) -> float:

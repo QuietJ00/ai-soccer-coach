@@ -21,6 +21,8 @@ from soccer_coach.solver.learned_model import (
     STATE_FEATURES,
     NeuralTransitionModel,
     encode_pairs,
+    fit_model,
+    greedy_index,
     kickoff_value,
     plan_tensor,
     q_of,
@@ -171,3 +173,57 @@ def test_learn_cli_moves_an_unloadable_coach_aside(tmp_path):
     out = io.StringIO()
     learn.main(["--dir", str(tmp_path / "online"), "--matches", "1", "--no-anim"], out=out)
     assert "새로 시작" in out.getvalue() and (tmp_path / "online.old").exists()
+
+
+# --- R-02 / R-03 / R-07 (#61) ------------------------------------------------------------
+
+
+def test_greedy_ties_go_to_balanced_no_sub_like_value_iteration():
+    coach = OnlineCoach(L)  # untrained: the three no-sub decisions tie exactly
+    idx = coach.policy_index()
+    balanced = ACTION_INDEX[Action(Stance.BALANCED, SubType.NONE)]
+    assert (idx == balanced).all()
+    assert coach.choices(KICKOFF)[0].action == Action(Stance.BALANCED, SubType.NONE)
+    q = plan_tensor(toy_probs(ENV), L, 0.02)
+    _, policy = solve(ENV, L, 0.02)
+    assert (greedy_index(q) == policy_index_of(policy.__getitem__)).all()
+
+
+def test_choice_seed_seeds_exploration_before_start_match():
+    def draws(seed):
+        coach = OnlineCoach(L, choice_seed=seed)
+        return [coach.act(KICKOFF) for _ in range(30)]
+
+    assert draws(3) == draws(3)
+    assert draws(3) != draws(4)
+
+
+def test_decide_reports_exploration_not_ties():
+    coach = OnlineCoach(L, explore=0.0, explore_start=0.0)
+    coach.start_match(0)
+    assert not any(coach.decide(KICKOFF)[1] for _ in range(20))  # ties, never exploration
+    coach = OnlineCoach(L, explore=1.0, explore_start=1.0)
+    assert all(coach.decide(KICKOFF)[1] for _ in range(20))
+
+
+def test_load_restores_saved_settings_unless_overridden(tmp_path):
+    OnlineCoach(L, explore=0.3, sub_cost=0.05).save(tmp_path)
+    again = OnlineCoach.load(tmp_path, L)
+    assert (again.explore, again.sub_cost) == (0.3, 0.05)
+    override = OnlineCoach.load(tmp_path, L, explore=0.2)
+    assert (override.explore, override.sub_cost) == (0.2, 0.05)
+
+
+def test_terminal_state_has_no_choices():
+    with pytest.raises(ValueError):
+        OnlineCoach(L).choices(State(18, 0, 3, 0, Fatigue.HIGH))
+
+
+def test_fit_model_rejects_empty_data():
+    with pytest.raises(ValueError):
+        fit_model([])
+
+
+def test_learn_cli_rejects_bad_subs(tmp_path):
+    with pytest.raises(SystemExit):
+        learn.main(["--dir", str(tmp_path), "--subs", "9", "--no-anim"], out=io.StringIO())

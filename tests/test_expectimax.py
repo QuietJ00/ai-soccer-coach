@@ -138,3 +138,11 @@ def test_main_writes_results(tmp_path, capsys):
     tree = json.loads((tmp_path / TREE_JSON).read_text(encoding="utf-8"))
     assert len(tree["actions"]) == 12
     assert "π* 일치율" in capsys.readouterr().out
+
+
+def test_depth_study_rejects_depth_zero_and_empty_states(solution):
+    model = ToyTransitionModel()
+    with pytest.raises(ValueError):
+        depth_study(model, depths=(0, 1), solution=solution)
+    with pytest.raises(ValueError):
+        depth_study(model, states=[], solution=solution)

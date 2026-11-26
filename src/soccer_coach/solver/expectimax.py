@@ -44,7 +44,7 @@ from soccer_coach.mdp.spaces import (
 )
 from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.mdp.transition import TransitionModel
-from soccer_coach.solver.value_iteration import _EPS, _preference, q_value, solve
+from soccer_coach.solver.value_iteration import _EPS, action_preference, q_value, solve
 
 LeafValue = Callable[[State], float]
 Table = dict[tuple[State, int], tuple[float, Action | None]]
@@ -104,7 +104,7 @@ def expectimax(
         if key in memo:
             return memo[key]
         best_q, best_a = float("-inf"), None
-        for a in sorted(legal_actions(s), key=_preference):  # max node
+        for a in sorted(legal_actions(s), key=action_preference):  # max node
             q = step_reward(a, sub_cost) + sum(  # chance node
                 p * search(nxt, d - 1)[0] for nxt, p in model.outcomes(s, a)
             )
@@ -142,8 +142,14 @@ def depth_study(
 ) -> list[DepthRow]:
     """pi*-agreement and regret of depth-limited expectimax for every (leaf, depth)."""
     scheme = RewardScheme(scheme)
-    values, policy = solution if solution is not None else solve(model, scheme, sub_cost)
+    if any(d < 1 for d in depths):
+        raise ValueError("depth_study needs depths >= 1 (depth 0 returns no action)")
     states = list(states) if states is not None else sample_states()
+    if not states:
+        raise ValueError("depth_study needs at least one state")
+    if any(s.is_terminal for s in states):
+        raise ValueError("depth_study states must be non-terminal")
+    values, policy = solution if solution is not None else solve(model, scheme, sub_cost)
     leaves = {"v_star": v_star_leaf(values), "score": score_leaf(scheme)}
     rows = []
     for name, leaf in leaves.items():
@@ -207,7 +213,7 @@ def depth1_tree(
         return terminal_reward(nxt.score_diff, scheme) if nxt.is_terminal else f(nxt)
 
     actions = []
-    for a in sorted(legal_actions(state), key=_preference):
+    for a in sorted(legal_actions(state), key=action_preference):
         r = step_reward(a, sub_cost)
         outs = sorted(model.outcomes(state, a), key=lambda o: -o[1])
         children = [

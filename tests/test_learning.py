@@ -145,3 +145,18 @@ def test_train_cli_then_live_with_learned_coach(tmp_path):
     assert "학습(model-based)" in out.getvalue() and len(load_matches(hist)) == 301
     with pytest.raises(ValueError):
         train.load_coach(weights, RewardScheme.LEAGUE, 0.02)
+
+
+def test_train_cli_rejects_zero_rounds(tmp_path):
+    with pytest.raises(SystemExit):
+        train.main(["--rounds", "0", "--out", str(tmp_path / "w.npz"), "--no-history"])
+
+
+def test_dqn_weights_need_the_same_sub_cost(tmp_path):
+    path = tmp_path / "dqn.npz"
+    MLP(dqn.N_FEATURES, (4,), dqn.N_ACTIONS).save(
+        path, method="dqn", scheme="league", sub_cost=0.02
+    )
+    train.load_coach(path, RewardScheme.LEAGUE, 0.02)
+    with pytest.raises(ValueError):
+        train.load_coach(path, RewardScheme.LEAGUE, 0.05)

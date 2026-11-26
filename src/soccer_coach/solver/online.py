@@ -44,6 +44,7 @@ from soccer_coach.solver.learned_model import (
     q_tensor,
 )
 from soccer_coach.solver.nn import MLP
+from soccer_coach.solver.value_iteration import action_preference
 
 DEFAULT_DIR = Path("runs/online")
 
@@ -84,10 +85,10 @@ class OnlineCoach:
     lr: float = 3e-3
     net: MLP = field(default_factory=untrained_net)
     matches: list[Trajectory] = field(default_factory=list)
-    choice_seed: int = 0
+    choice_seed: int = 0  # seeds exploration until start_match() reseeds it per match
 
     def __post_init__(self) -> None:
-        self._rng = random.Random()
+        self._rng = random.Random(self.choice_seed)
         self.replan()
 
     # ---------------------------------------------------------------- decide
@@ -105,18 +106,33 @@ class OnlineCoach:
         """Every legal decision with Q and how likely the coach is to take it, best first.
 
         The best decision (ties share it) gets 1 - epsilon; exploration spreads epsilon
-        evenly over all legal decisions.
+        evenly over all legal decisions. Tied best decisions are listed in
+        value_iteration's tie-break order, so `choices(s)[0]` matches `policy_index()`.
         """
+        if s.is_terminal:
+            raise ValueError("no decisions in a terminal state")
         row = q_of(self.q, s)
         qs = [(a, float(row[k])) for k, a in enumerate(ACTIONS) if np.isfinite(row[k])]
         best = max(q for _, q in qs)
         top = [a for a, q in qs if q >= best - 1e-12]
         eps = self.epsilon
         out = [Choice(a, eps / len(qs) + (1 - eps) * (a in top) / len(top), q) for a, q in qs]
-        return tuple(sorted(out, key=lambda c: (-c.q, -c.probability)))
+
+        def order(c: Choice) -> tuple:
+            if c.action in top:
+                return (0, action_preference(c.action))
+            return (1, -c.q)
+
+        return tuple(sorted(out, key=order))
 
     def outcome_probs(self, s: State, a: Action) -> tuple[float, float]:
-        """The coach's belief: P(we score), P(they score) in the next 5 minutes."""
+        """The coach's belief: P(score_diff goes up), P(score_diff goes down) in 5 minutes.
+
+        These are the network's score-change head, i.e. changes of the *clipped* score
+        difference. Away from the clip they are P(we score), P(they score); at +2 a goal of
+        ours does not change score_diff, so the first value is ~0 there (and the second ~0
+        at -2).
+        """
         score = self.model.head_probabilities(s, a)[0]
         return float(score[2]), float(score[0])
 
@@ -133,11 +149,15 @@ class OnlineCoach:
         self._rng = random.Random(f"coach-{seed}")
 
     def act(self, s: State) -> Action:
+        return self.decide(s)[0]
+
+    def decide(self, s: State) -> tuple[Action, bool]:
+        """(decision, whether it was an exploration draw rather than a best decision)."""
         options = self.choices(s)
         if self._rng.random() < self.epsilon:
-            return self._rng.choice(options).action
-        best = options[0].q
-        return self._rng.choice([c.action for c in options if c.q >= best - 1e-12])
+            return self._rng.choice(options).action, True
+        best = max(c.q for c in options)
+        return self._rng.choice([c.action for c in options if c.q >= best - 1e-12]), False
 
     def advisor(self, s: State) -> tuple[tuple[Action, float, float], ...]:
         return tuple((c.action, c.q, c.probability) for c in self.choices(s))
@@ -173,12 +193,17 @@ class OnlineCoach:
 
     @classmethod
     def load(cls, directory: str | Path, scheme: RewardScheme, **kwargs) -> OnlineCoach:
+        """Restore a saved coach. Saved settings (explore, sub_cost) are used unless given."""
         directory = Path(directory)
         net, meta = MLP.load(directory / "coach.npz")
         if meta.get("scheme") != scheme.value:
             raise ValueError(f"{directory} holds a {meta.get('scheme')} coach, not {scheme.value}")
         history = directory / "matches.jsonl"
         matches = load_matches(history) if history.exists() else []
+        settings_path = directory / "settings.json"
+        if settings_path.exists():
+            saved = json.loads(settings_path.read_text(encoding="utf-8"))
+            kwargs = {k: saved[k] for k in ("explore", "sub_cost") if k in saved} | kwargs
         return cls(scheme, net=net, matches=matches, **kwargs)
 
 

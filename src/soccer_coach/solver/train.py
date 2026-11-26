@@ -55,6 +55,12 @@ class LoadedCoach:
     meta: dict[str, str | float]
 
 
+def _same_sub_cost(meta: dict, sub_cost: float) -> bool:
+    """True when the saved weights record no sub_cost or the same one."""
+    saved = meta.get("sub_cost")
+    return saved is None or abs(float(saved) - sub_cost) < 1e-12
+
+
 def load_coach(path: str | Path, scheme: RewardScheme, sub_cost: float) -> LoadedCoach:
     """Weights saved by this CLI -> policy plus the coach's own Q estimates."""
     net, meta = MLP.load(path)
@@ -62,6 +68,11 @@ def load_coach(path: str | Path, scheme: RewardScheme, sub_cost: float) -> Loade
     if str(meta.get("scheme")) != scheme.value:
         raise ValueError(f"{path} was trained for {meta.get('scheme')}, not {scheme.value}")
     if method == "dqn":
+        # DQN's Q values already include the substitution cost it was trained with
+        if not _same_sub_cost(meta, sub_cost):
+            raise ValueError(
+                f"{path} was trained with sub_cost {meta.get('sub_cost')}, not {sub_cost}"
+            )
         qnet = dqn.QNetwork.__new__(dqn.QNetwork)
         qnet.W, qnet.b = net.W, net.b
         return LoadedCoach(method, dqn.greedy_policy(qnet), dqn.advisor(qnet), meta)
@@ -94,6 +105,10 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     parser.add_argument("--fit-steps", type=int, default=6000, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
+    if args.rounds < 1:
+        parser.error("--rounds must be >= 1")
+    if args.matches is not None and args.matches < 1:
+        parser.error("--matches must be >= 1")
     scheme = RewardScheme(args.scheme)
     method = args.method
     matches = args.matches or DEFAULT_MATCHES[method]
@@ -114,6 +129,10 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
         start_net, meta = MLP.load(path)
         if meta.get("method") != method or meta.get("scheme") != scheme.value:
             parser.error(f"{path} is a {meta.get('method')}/{meta.get('scheme')} coach")
+        if method == "dqn" and not _same_sub_cost(meta, args.sub_cost):
+            parser.error(
+                f"{path} was trained with sub_cost {meta.get('sub_cost')}, not {args.sub_cost}"
+            )
         done_before = int(meta.get("matches", 0))
 
     unit = "기대승점" if scheme is RewardScheme.LEAGUE else "기대보상"

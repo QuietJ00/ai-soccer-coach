@@ -146,6 +146,8 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     args = parser.parse_args(argv)
     if args.minute % STEP_MINUTES or not 0 <= args.minute < N_STEPS * STEP_MINUTES:
         parser.error(f"--minute must be a multiple of {STEP_MINUTES} in [0, 85]")
+    if not 0 <= args.subs <= MAX_SUBS:
+        parser.error(f"--subs must be in [0, {MAX_SUBS}]")
 
     scheme = RewardScheme(args.scheme)
     settings = {"explore": args.explore, "sub_cost": args.sub_cost}
@@ -189,8 +191,8 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
         decisions: list[tuple[State, Action, bool]] = []
 
         def act(s: State, decisions=decisions) -> Action:
-            a = coach.act(s)
-            decisions.append((s, a, a != coach.choices(s)[0].action))
+            a, explored = coach.decide(s)
+            decisions.append((s, a, explored))  # ties between best decisions are not '*'
             return a
 
         coach.start_match(match_seed)
