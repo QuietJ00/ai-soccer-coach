@@ -9,7 +9,7 @@
 | score_diff | -2..+2 (clip) | 우리 - 상대 |
 | subs_left | 0..5 | 0이면 교체 행동 불가 |
 | man_adv | -1, 0, +1 | 퇴장 반영 |
-| fatigue | LOW / MID / HIGH | 시간에 따라 증가, 같은 포지션 교체로 감소 |
+| fatigue | LOW / MID / HIGH | 시간에 따라 증가, 교체 1회(종류 무관)로 한 단계 감소 |
 | (확장) momentum | HMM belief | 추후 계약 변경으로 추가 |
 
 ## Action
