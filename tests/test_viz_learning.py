@@ -9,6 +9,7 @@ import matplotlib
 matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt
+import pytest
 from matplotlib.figure import Figure
 
 from soccer_coach.viz.learning import (
@@ -24,6 +25,7 @@ from soccer_coach.viz.learning import (
     read_csv,
     write_csv,
 )
+from soccer_coach.viz.style import DATA_DIR
 
 
 def _populate_fake_csvs(data_dir: Path) -> None:
@@ -33,7 +35,8 @@ def _populate_fake_csvs(data_dir: Path) -> None:
         [
             {"metric": "optimal_league", "value": "1.378"},
             {"metric": "best_baseline_league", "value": "1.259"},
-            {"metric": "bench_untrained", "value": "0.940"},
+            {"metric": "bench_untrained", "value": "1.126"},
+            {"metric": "bench_wrong_prior", "value": "1.176"},
             {"metric": "bench_fixed_rule", "value": "1.174"},
             {"metric": "bench_nominal", "value": "1.284"},
             {"metric": "bench_oracle", "value": "1.305"},
@@ -79,20 +82,66 @@ def _populate_fake_csvs(data_dir: Path) -> None:
     )
     write_csv(
         data_dir / "online_learning.csv",
-        ["matches", "heldout_value", "epsilon"],
+        ["matches", "heldout_value", "prior_wrong_value", "prior_correct_value", "epsilon"],
         [
-            {"matches": 0, "heldout_value": 0.94, "epsilon": 0.50},
-            {"matches": 20, "heldout_value": 1.08, "epsilon": 0.40},
-            {"matches": 40, "heldout_value": 1.18, "epsilon": 0.30},
+            {
+                "matches": 0,
+                "heldout_value": 1.126,
+                "prior_wrong_value": 1.176,
+                "prior_correct_value": 1.284,
+                "epsilon": 0.50,
+            },
+            {
+                "matches": 20,
+                "heldout_value": 1.10,
+                "prior_wrong_value": 1.21,
+                "prior_correct_value": 1.285,
+                "epsilon": 0.40,
+            },
+            {
+                "matches": 40,
+                "heldout_value": 1.08,
+                "prior_wrong_value": 1.27,
+                "prior_correct_value": 1.283,
+                "epsilon": 0.30,
+            },
         ],
     )
     write_csv(
         data_dir / "overfitting.csv",
-        ["matches", "random_heldout", "same_heldout", "same_train_opp"],
         [
-            {"matches": 0, "random_heldout": 0.94, "same_heldout": 0.94, "same_train_opp": 0.95},
-            {"matches": 20, "random_heldout": 1.08, "same_heldout": 1.01, "same_train_opp": 1.18},
-            {"matches": 40, "random_heldout": 1.18, "same_heldout": 0.92, "same_train_opp": 1.26},
+            "matches",
+            "random_heldout",
+            "same_heldout",
+            "same_train_opp",
+            "scratch_random_heldout",
+            "scratch_same_heldout",
+        ],
+        [
+            {
+                "matches": 0,
+                "random_heldout": 1.176,
+                "same_heldout": 1.176,
+                "same_train_opp": 1.062,
+                "scratch_random_heldout": 1.126,
+                "scratch_same_heldout": 1.126,
+            },
+            {
+                "matches": 20,
+                "random_heldout": 1.21,
+                "same_heldout": 1.05,
+                "same_train_opp": 0.95,
+                "scratch_random_heldout": 1.10,
+                "scratch_same_heldout": 1.04,
+            },
+            {
+                "matches": 40,
+                "random_heldout": 1.27,
+                "same_heldout": 1.13,
+                "same_train_opp": 0.97,
+                "scratch_random_heldout": 1.08,
+                "scratch_same_heldout": 1.07,
+            },
         ],
     )
     write_csv(
@@ -176,9 +225,11 @@ def _populate_fake_csvs(data_dir: Path) -> None:
             "oracle",
             "nominal",
             "online",
+            "online_scratch",
             "fixed_rule",
             "gap_nominal",
             "gap_online",
+            "gap_online_scratch",
             "gap_fixed_rule",
             "description",
         ],
@@ -187,10 +238,12 @@ def _populate_fake_csvs(data_dir: Path) -> None:
                 "opponent_id": i,
                 "oracle": 1.30,
                 "nominal": 1.28,
-                "online": 1.20 - 0.01 * i,
+                "online": 1.27 - 0.005 * i,
+                "online_scratch": 1.10 - 0.01 * i,
                 "fixed_rule": 1.15,
                 "gap_nominal": 0.02,
-                "gap_online": 0.10 + 0.01 * i,
+                "gap_online": 0.03 + 0.005 * i,
+                "gap_online_scratch": 0.20 + 0.01 * i,
                 "gap_fixed_rule": 0.15,
                 "description": f"opp-{i}",
             }
@@ -255,3 +308,17 @@ def test_optional_data_vs_toy_handles_missing_module(tmp_path: Path) -> None:
     # Should not crash when DataTransitionModel is not yet merged
     result = plot_data_vs_toy_if_available(out_dir=tmp_path)
     assert result is None or result.exists()
+
+
+def test_committed_online_csv_starts_at_never_change_and_includes_priors() -> None:
+    """Issue #72: after #61 tie-break fix, from-scratch starts at ~1.126 (not 0.937)."""
+    refs = {r["metric"]: float(r["value"]) for r in read_csv(DATA_DIR / "references.csv")}
+    assert refs["bench_untrained"] == pytest.approx(1.126, abs=0.002)
+
+    online_rows = read_csv(DATA_DIR / "online_learning.csv")
+    row0 = next(r for r in online_rows if int(r["matches"]) == 0)
+    row_end = max(online_rows, key=lambda r: int(r["matches"]))
+    assert float(row0["heldout_value"]) == pytest.approx(1.126, abs=0.002)
+    assert "prior_wrong_value" in row0
+    assert "prior_correct_value" in row0
+    assert float(row_end["prior_wrong_value"]) > float(row0["prior_wrong_value"]) + 0.05

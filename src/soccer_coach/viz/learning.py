@@ -31,6 +31,7 @@ from soccer_coach.viz.learning_compute import (
     CHOICE_REF_LABELS,
     SUB_COSTS,
     compute_all_data,
+    compute_online_data,
 )
 from soccer_coach.viz.style import (
     DATA_DIR,
@@ -47,6 +48,7 @@ __all__ = [
     "SUB_COSTS",
     "Row",
     "compute_all_data",
+    "compute_online_data",
     "generate_learning_figures",
     "main",
     "plot_belief_probs",
@@ -180,18 +182,54 @@ def plot_online_learning(
 ) -> Figure:
     """Plot OnlineCoach held-out 40-team benchmark value vs matches played."""
     configure_style()
-    fig, ax = plt.subplots(figsize=(10.2, 5.0))
+    fig, ax = plt.subplots(figsize=(10.6, 5.4))
 
     matches = [int(r["matches"]) for r in rows]
-    values = [float(r["heldout_value"]) for r in rows]
+    scratch_vals = [float(r["heldout_value"]) for r in rows]
+    has_prior_wrong = bool(rows) and "prior_wrong_value" in rows[0]
+    has_prior_correct = bool(rows) and "prior_correct_value" in rows[0]
+
+    if has_prior_wrong:
+        pw_vals = [float(r["prior_wrong_value"]) for r in rows]
+        ax.plot(
+            matches,
+            pw_vals,
+            color="#2B6CB0",
+            marker="o",
+            linewidth=2.3,
+            markersize=5,
+            label=label(
+                "사전지식(오차) + 보정 (OnlineCoach.with_prior)",
+                "Prior (wrong) + correction",
+            ),
+        )
+    if has_prior_correct:
+        pc_vals = [float(r["prior_correct_value"]) for r in rows]
+        ax.plot(
+            matches,
+            pc_vals,
+            color="#319795",
+            marker="^",
+            linestyle="--",
+            linewidth=1.7,
+            markersize=4.2,
+            label=label(
+                "사전지식(정확 Toy) + 보정 (참고)",
+                "Prior (correct Toy) + correction (ref)",
+            ),
+        )
+
     ax.plot(
         matches,
-        values,
-        color="#2B6CB0",
-        marker="o",
-        linewidth=2.3,
-        markersize=5,
-        label=label("경기마다 배우는 코치 (OnlineCoach)", "OnlineCoach (random opponents)"),
+        scratch_vals,
+        color="#C53030" if has_prior_wrong else "#2B6CB0",
+        marker="s" if has_prior_wrong else "o",
+        linewidth=2.1,
+        markersize=4.8,
+        label=label(
+            "무지 출발 (OnlineCoach, 사전지식 없음)",
+            "From scratch (OnlineCoach, no prior)",
+        ),
     )
 
     ref_lines = [
@@ -203,7 +241,12 @@ def plot_online_learning(
             ":",
             label("고정 규칙 (지면 공격, 이기면 수비)", "Fixed rule"),
         ),
-        ("bench_untrained", "#C53030", ":", label("학습 안 된 코치 (초기)", "Untrained coach")),
+        (
+            "bench_untrained",
+            "#718096",
+            ":",
+            label("학습 안 된 코치 (= 무변화)", "Untrained (= never change)"),
+        ),
     ]
     for key, color, ls, lbl in ref_lines:
         if key in refs:
@@ -217,28 +260,39 @@ def plot_online_learning(
         label("처음 보는 상대 40팀 평균 기대 승점", "Mean Expected Points (40 Held-Out Opponents)"),
         fontsize=10,
     )
-    ax.set_title(
+    fig.suptitle(
         title
         or label(
-            "랜덤 상대와 경기마다 배우는 코치의 일반화 실력 (6강 ML p.33: Held-Out 평가)",
-            "Online Coach Generalization vs 40 Unseen Opponents (Lec 6 ML p.33: Held-Out Eval)",
+            "온라인 학습 코치 비교: 무지 출발 vs 사전지식+보정 (6강 ML p.33: Held-Out 평가)",
+            "OnlineCoach: From Scratch vs Prior + Correction (Lec 6 ML p.33: Held-Out Eval)",
         ),
-        fontsize=11.5,
+        fontsize=11.8,
         fontweight="bold",
-        pad=10,
+        y=0.98,
     )
-    ax.legend(
-        frameon=True,
-        facecolor="white",
-        framealpha=0.92,
-        edgecolor="#E2E8F0",
-        loc="lower right",
-        fontsize=8.8,
+    handles, leg_labels = ax.get_legend_handles_labels()
+    fig.legend(
+        handles,
+        leg_labels,
+        frameon=False,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.92),
+        fontsize=8.3,
+        ncol=2 if has_prior_wrong else 2,
     )
     ax.grid(linestyle=":", alpha=0.5)
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
-    fig.tight_layout()
+
+    note = label(
+        "무지 출발은 1.126(무변화)에서 시작해 400경기 안에 개선되지 않으며, "
+        "오차가 있는 사전지식에서 보정을 학습하면 일반화 실력이 크게 오른다.",
+        "From-scratch starts at 1.126 (never_change) and does not improve in 400 matches; "
+        "prior + correction improves steadily with experience.",
+    )
+    fig.text(0.5, 0.01, note, ha="center", va="bottom", fontsize=8.6, color="#4A5568")
+    top_margin = 0.77 if has_prior_wrong else 0.82
+    fig.tight_layout(rect=(0.0, 0.06, 1.0, top_margin))
     return fig
 
 
@@ -252,6 +306,10 @@ def plot_overfitting_curve(rows: Sequence[Row], *, title: str = "") -> Figure:
     same_ho = [float(r["same_heldout"]) for r in rows]
     same_tr = [float(r["same_train_opp"]) for r in rows]
 
+    has_scratch = bool(rows) and "scratch_random_heldout" in rows[0]
+    prefix_ko = "사전지식(오차)+보정 · " if has_scratch else ""
+    prefix_en = "Prior(wrong)+corr · " if has_scratch else ""
+
     ax.plot(
         matches,
         rand_ho,
@@ -260,7 +318,8 @@ def plot_overfitting_curve(rows: Sequence[Row], *, title: str = "") -> Figure:
         linewidth=2.3,
         markersize=4.8,
         label=label(
-            "랜덤 상대 학습 → 처음 보는 40팀 평가 (일반화)", "Random opponents → Held-out 40"
+            f"{prefix_ko}랜덤 상대 학습 → 처음 보는 40팀 평가 (일반화)",
+            f"{prefix_en}Random opponents → Held-out 40",
         ),
     )
     ax.plot(
@@ -271,7 +330,8 @@ def plot_overfitting_curve(rows: Sequence[Row], *, title: str = "") -> Figure:
         linewidth=2.3,
         markersize=4.8,
         label=label(
-            "같은 상대·seed 반복 → 처음 보는 40팀 평가 (과적합)", "Same seed → Held-out 40"
+            f"{prefix_ko}같은 상대·seed 반복 → 처음 보는 40팀 평가 (과적합)",
+            f"{prefix_en}Same seed → Held-out 40",
         ),
     )
     ax.plot(
@@ -281,7 +341,10 @@ def plot_overfitting_curve(rows: Sequence[Row], *, title: str = "") -> Figure:
         linestyle="--",
         linewidth=1.7,
         alpha=0.8,
-        label=label("같은 상대·seed 반복 → 훈련 상대 평가 (훈련 성적)", "Same seed → Training opp"),
+        label=label(
+            f"{prefix_ko}같은 상대·seed 반복 → 훈련 상대 평가 (훈련 성적)",
+            f"{prefix_en}Same seed → Training opp",
+        ),
     )
 
     ax.set_xlabel(label("누적 경기 수", "Matches Played"), fontsize=10)
@@ -493,6 +556,7 @@ def plot_opponent_performance(rows: Sequence[Row], *, title: str = "") -> Figure
     gap_onl = np.array([float(r["gap_online"]) for r in sorted_rows])
     gap_fix = np.array([float(r["gap_fixed_rule"]) for r in sorted_rows])
     gap_nom = np.array([float(r["gap_nominal"]) for r in sorted_rows])
+    has_scratch = bool(sorted_rows) and "gap_online_scratch" in sorted_rows[0]
 
     fig, ax = plt.subplots(figsize=(12.5, 4.9))
     w = 0.36
@@ -508,16 +572,34 @@ def plot_opponent_performance(rows: Sequence[Row], *, title: str = "") -> Figure
             f"Fixed Rule gap (mean {gap_fix.mean():.3f})",
         ),
     )
+    onl_name_ko = "OnlineCoach(사전지식+보정)" if has_scratch else "OnlineCoach"
+    onl_name_en = "OnlineCoach (prior+corr)" if has_scratch else "OnlineCoach"
     ax.bar(
         x + w / 2,
         gap_onl,
         w,
         color="#2B6CB0",
         label=label(
-            f"OnlineCoach 격차 (평균 {gap_onl.mean():.3f})",
-            f"OnlineCoach gap (mean {gap_onl.mean():.3f})",
+            f"{onl_name_ko} 격차 (평균 {gap_onl.mean():.3f})",
+            f"{onl_name_en} gap (mean {gap_onl.mean():.3f})",
         ),
     )
+    if has_scratch:
+        gap_scr = np.array([float(r["gap_online_scratch"]) for r in sorted_rows])
+        ax.plot(
+            x,
+            gap_scr,
+            color="#C53030",
+            linestyle="--",
+            marker="x",
+            markersize=4.0,
+            linewidth=1.3,
+            alpha=0.85,
+            label=label(
+                f"무지 출발 격차 (평균 {gap_scr.mean():.3f})",
+                f"From-scratch gap (mean {gap_scr.mean():.3f})",
+            ),
+        )
     ax.plot(
         x,
         gap_nom,
@@ -744,7 +826,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--compute",
         action="store_true",
-        help="Recompute CSV data (takes a few minutes) before plotting.",
+        help="Recompute all CSV data (takes a few minutes) before plotting.",
+    )
+    parser.add_argument(
+        "--online-only",
+        action="store_true",
+        help="Recompute only OnlineCoach + reference CSVs before plotting.",
     )
     parser.add_argument(
         "--online-matches",
@@ -760,6 +847,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     t_start = time.perf_counter()
     if args.compute:
         compute_all_data(
+            data_dir=args.data_dir,
+            sub_cost=args.sub_cost,
+            online_matches=args.online_matches,
+        )
+    elif args.online_only:
+        compute_online_data(
             data_dir=args.data_dir,
             sub_cost=args.sub_cost,
             online_matches=args.online_matches,
