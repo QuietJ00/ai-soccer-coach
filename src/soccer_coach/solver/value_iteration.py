@@ -48,7 +48,7 @@ def solve(
     for t in reversed(range(N_STEPS)):
         for s in by_t[t]:
             best_q, best_a = float("-inf"), None
-            for a in sorted(legal_actions(s), key=_preference):
+            for a in sorted(legal_actions(s), key=action_preference):
                 q = q_value(model, values, s, a, sub_cost)
                 if q > best_q + _EPS:
                     best_q, best_a = q, a
@@ -76,5 +76,6 @@ def _states_by_time() -> dict[int, list[State]]:
     return by_t
 
 
-def _preference(a: Action) -> tuple:
+def action_preference(a: Action) -> tuple:
+    """Tie-break order: BALANCED first, then no substitution (the "do nothing special" action)."""
     return (a.stance is not Stance.BALANCED, a.sub is not SubType.NONE, a.stance, a.sub)

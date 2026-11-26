@@ -238,6 +238,7 @@ def train_dqn(
     losses: list[float] = []
     legal_idx = [np.flatnonzero(row) for row in TABLE.legal]
     decay_episodes = max(1, int(cfg.eps_decay * cfg.episodes))
+    outcomes_of: dict[tuple[State, Action], list[tuple[State, float]]] = {}  # env is fixed
 
     for ep in range(cfg.episodes):
         frac = min(1.0, ep / decay_episodes)
@@ -250,7 +251,10 @@ def train_dqn(
             k = rng.choice(legal_idx[i]) if rng.random() < eps else behaviour[i]
             a = ACTIONS[k]
             traj.append((s, a))
-            s2 = sample_next(env.outcomes(s, a), rng)
+            outs = outcomes_of.get((s, a))
+            if outs is None:
+                outs = outcomes_of[(s, a)] = env.outcomes(s, a)
+            s2 = sample_next(outs, rng)
             buffer.add(s, a, transition_reward(a, s2, scheme, cfg.sub_cost), s2)
             steps += 1
             s = s2

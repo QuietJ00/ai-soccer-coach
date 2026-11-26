@@ -73,6 +73,8 @@ def planned_policy_index(
     model: TransitionModel, scheme: RewardScheme, sub_cost: float
 ) -> np.ndarray:
     """pi* of `model` (exact value iteration) as an action-index tensor."""
+    if isinstance(model, ToyTransitionModel):  # same backward induction, vectorised
+        return greedy_index(plan_tensor(toy_probs(model), scheme, sub_cost))
     _, policy = solve(model, scheme, sub_cost=sub_cost)
     return policy_index_of(policy.__getitem__)
 

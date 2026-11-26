@@ -1,6 +1,7 @@
 """Watch a coach learn, match by match, against random opponents it knows nothing about.
 
-    python -m soccer_coach.sim.learn --fresh                  # untrained coach, 3 matches
+    python -m soccer_coach.sim.learn --fresh                  # toy-model prior, 3 matches
+    python -m soccer_coach.sim.learn --fresh --prior none     # knows nothing at the start
     python -m soccer_coach.sim.learn --matches 5 --speed 3    # continue, 5 more matches
     python -m soccer_coach.sim.learn --practice 100           # + 100 quick matches in between
     python -m soccer_coach.sim.learn --same-seed              # replay one match and opponent
@@ -13,7 +14,13 @@ updated from what happened, the coach re-plans, and the next match begins. After
 the opponent is revealed to the viewer, with how the coach's probabilities changed and how
 good the coach now is against 40 opponents it has never played.
 
-The coach is kept in runs/online/, so the next run continues where this one stopped.
+By default the coach starts from prior knowledge (the toy model, `--prior`) and learns only
+a correction to it: with few matches it plays like the prior, and its own experience takes
+over as matches accumulate. `--prior none` starts from nothing, which with a few hundred
+matches learns too little to beat "never change anything" (see #61).
+
+The coach is kept in runs/online/, so the next run continues where this one stopped
+(including its prior; `--prior` only applies to a new coach).
 """
 
 from __future__ import annotations
@@ -42,6 +49,7 @@ from soccer_coach.sim.baselines import chase_or_protect
 from soccer_coach.sim.benchmark import Benchmark, policy_index_of
 from soccer_coach.sim.demo import pad, typical_fatigue
 from soccer_coach.sim.live import SIDE_LAYOUT_MIN_WIDTH, parse_score, play
+from soccer_coach.sim.models import MODEL_KO, MODEL_NAMES, load_model
 from soccer_coach.sim.opponents import Opponent, random_opponent
 from soccer_coach.sim.pitch import MatchEngine
 from soccer_coach.sim.simulate import simulate_match
@@ -133,6 +141,12 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     parser.add_argument("--fresh", action="store_true", help="저장된 코치를 지우고 처음부터")
     parser.add_argument("--dir", type=Path, default=DEFAULT_DIR, help="코치 저장 위치")
     parser.add_argument("--explore", type=float, default=0.1, help="경험이 쌓인 뒤 탐색 비율")
+    parser.add_argument(
+        "--prior",
+        choices=["none", *MODEL_NAMES],
+        default="toy",
+        help="새 코치의 사전지식 (none = 아무것도 모르는 상태에서 시작)",
+    )
     parser.add_argument("--scheme", choices=[s.value for s in RewardScheme], default="league")
     parser.add_argument("--sub-cost", type=float, default=0.02)
     parser.add_argument("--minute", type=int, default=0)
@@ -146,6 +160,8 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     args = parser.parse_args(argv)
     if args.minute % STEP_MINUTES or not 0 <= args.minute < N_STEPS * STEP_MINUTES:
         parser.error(f"--minute must be a multiple of {STEP_MINUTES} in [0, 85]")
+    if not 0 <= args.subs <= MAX_SUBS:
+        parser.error(f"--subs must be in [0, {MAX_SUBS}]")
 
     scheme = RewardScheme(args.scheme)
     settings = {"explore": args.explore, "sub_cost": args.sub_cost}
@@ -162,8 +178,12 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
             args.dir.rename(old)
             out.write(f"저장된 코치를 쓸 수 없음 ({e}). {old}로 옮기고 새로 시작\n")
     if coach is None:
-        coach = OnlineCoach(scheme, **settings)
-        out.write("학습 안 된 코치로 시작: 어떤 결정이든 결과가 같다고 믿는 상태\n")
+        if args.prior == "none":
+            coach = OnlineCoach(scheme, **settings)
+            out.write("학습 안 된 코치로 시작: 어떤 결정이든 결과가 같다고 믿는 상태\n")
+        else:
+            coach = OnlineCoach.with_prior(scheme, load_model(args.prior), **settings)
+            out.write(f"사전지식({MODEL_KO[args.prior]})에서 시작: 경기마다 그 예측을 보정함\n")
     bench = Benchmark(scheme, args.sub_cost)
     refs = (bench.oracle(), bench.value(policy_index_of(chase_or_protect)))
 
@@ -189,8 +209,8 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
         decisions: list[tuple[State, Action, bool]] = []
 
         def act(s: State, decisions=decisions) -> Action:
-            a = coach.act(s)
-            decisions.append((s, a, a != coach.choices(s)[0].action))
+            a, explored = coach.decide(s)
+            decisions.append((s, a, explored))  # ties between best decisions are not '*'
             return a
 
         coach.start_match(match_seed)
