@@ -210,16 +210,46 @@ def test_train_cli_then_live_with_learned_coach(tmp_path):
         train.load_coach(weights, RewardScheme.LEAGUE, 0.02)
 
 
-def test_train_cli_dqn_resume_and_live(tmp_path):
+def test_train_cli_dqn_resume_and_live(tmp_path, monkeypatch):
     hist, weights = tmp_path / "dqn_h.jsonl", tmp_path / "dqn_w.npz"
-    common = ["--method", "dqn", "--history", str(hist), "--out", str(weights)]
+    common = ["--method", "dqn", "--history", str(hist), "--out", str(weights), "--warmup", "20"]
+
+    real_train_dqn = dqn.train_dqn
+    received_nets: list[dqn.QNetwork | None] = []
+
+    def spy_train_dqn(*args, **kwargs):
+        net_arg = kwargs.get("net")
+        received_nets.append(None if net_arg is None else net_arg.copy())
+        return real_train_dqn(*args, **kwargs)
+
+    monkeypatch.setattr(dqn, "train_dqn", spy_train_dqn)
+
     out = io.StringIO()
-    train.main([*common, "--matches", "16"], out=out)
+    train.main([*common, "--matches", "16", "--seed", "0"], out=out)
     assert "Deep Q-Network" in out.getvalue() and len(load_matches(hist)) == 16
+    assert received_nets == [None]
+
+    init_net = dqn.QNetwork(seed=0)
+    first_net, first_meta = dqn.QNetwork.load(weights)
+    assert first_meta["matches"] == 16
+    assert not np.allclose(first_net.W[0], init_net.W[0])
+    assert any(np.any(b != 0.0) for b in first_net.b)
 
     out_resume = io.StringIO()
-    train.main([*common, "--matches", "8", "--resume"], out=out_resume)
+    train.main([*common, "--matches", "8", "--seed", "1", "--resume"], out=out_resume)
     assert "이어서 학습" in out_resume.getvalue() and len(load_matches(hist)) == 24
+    assert len(received_nets) == 2 and isinstance(received_nets[1], dqn.QNetwork)
+    for got_w, saved_w in zip(received_nets[1].W, first_net.W, strict=True):
+        np.testing.assert_allclose(got_w, saved_w)
+    for got_b, saved_b in zip(received_nets[1].b, first_net.b, strict=True):
+        np.testing.assert_allclose(got_b, saved_b)
+
+    resumed_net, resumed_meta = dqn.QNetwork.load(weights)
+    assert resumed_meta["matches"] == 24
+    assert not np.allclose(resumed_net.W[0], first_net.W[0])
+    assert not np.allclose(resumed_net.b[-1], first_net.b[-1])
+    reinit_dist = np.linalg.norm(resumed_net.W[0] - dqn.QNetwork(seed=1).W[0])
+    assert np.linalg.norm(resumed_net.W[0] - first_net.W[0]) < reinit_dist
 
     loaded = train.load_coach(weights, RewardScheme.LEAGUE, 0.02)
     assert loaded.method == "dqn"

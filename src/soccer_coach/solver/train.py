@@ -112,6 +112,7 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     parser.add_argument("--resume", action="store_true", help="저장된 가중치에서 이어서 학습")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--fit-steps", type=int, default=6000, help=argparse.SUPPRESS)
+    parser.add_argument("--warmup", type=int, default=2000, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     if args.rounds < 1:
@@ -182,6 +183,7 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     else:
         cfg_d = dqn.TrainConfig(
             episodes=matches,
+            warmup=args.warmup,
             eval_every=max(1, matches // 10),
             sub_cost=args.sub_cost,
             seed=args.seed,
