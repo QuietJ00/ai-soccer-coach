@@ -6,12 +6,13 @@
 ## 구조
 ```
 src/soccer_coach/
-  mdp/      State·Action·Reward·Transition 정의 (spaces.py = 공유 계약)
-  solver/   유한 horizon Value Iteration
-  sim/      Monte Carlo 시뮬레이션, 베이스라인 정책
-  data/     StatsBomb Open Data → 5분 구간 테이블, 득점률 추정
+  mdp/      State·Action·Reward·Transition 정의 (spaces.py = 공유 계약), toy 전이모델
+  solver/   유한 horizon Value Iteration, expectimax, 혼합 모델, 학습 코치 (model-based·DQN·온라인)
+  sim/      Monte Carlo 시뮬레이션, 베이스라인 정책, 실시간 경기 화면, 모델 교차·강건 평가
+  data/     StatsBomb Open Data → 5분 구간 테이블, data/hybrid 전이모델 추정
   viz/      정책 히트맵, 발표용 그림
-docs/       MDP_SPEC.md (설계), DECISIONS.md (계약 변경 기록)
+docs/       MDP_SPEC.md (설계), DECISIONS.md (계약 변경 기록), REVIEW.md, presentation/
+scripts/    worktree 준비, 작업 시작, 멀티 에이전트 오케스트레이터 (orchestrate.py + orchestrator/)
 ```
 
 ## 멀티 에이전트 개발
@@ -32,7 +33,7 @@ scripts/setup_worktrees.sh   # ../ai-soccer-coach-worktrees/{claude,codex,antigr
 
 ## 개발
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
+python3 -m venv .venv && .venv/bin/pip install -e ".[data,viz,dev]"   # 데이터·그림 테스트까지
 .venv/bin/pytest -q
 ```
 
@@ -54,7 +55,7 @@ python3 -m venv .venv && .venv/bin/pip install -e ".[dev]"
 대안들의 Q값(기대 승점)이 뜬다. 파랑 = 우리(→ 방향 공격), 빨강 = 상대, 노랑 = 공 가진 선수, 흐린 번호 = 지친 선수.
 전술(수비적/균형/공격적)은 포메이션(5-4-1 / 4-4-2 / 4-3-3)으로 보인다.
 득점·실점·퇴장은 전이모델이 정하고(같은 seed의 `simulate_match`와 상태 궤적이 동일), 경기장은 그 결과를 연출한다.
-터미널 폭이 108칸보다 좁으면 패널이 경기장 아래로 간다. `--no-anim`은 주요 장면만 출력한다.
+터미널 폭이 110칸보다 좁으면 패널이 경기장 아래로 간다. `--no-anim`은 주요 장면만 출력한다.
 
 ### 이전 경기로 학습하는 코치 (딥러닝)
 ```bash
@@ -78,7 +79,8 @@ DQN이 느린 이유: 승점(3/1/0)의 잡음에 비해 행동 간 Q값 차이�
 
 ### 랜덤 상대와 경기마다 배우는 코치
 ```bash
-.venv/bin/python -m soccer_coach.sim.learn --fresh               # 학습 안 된 코치로 3경기
+.venv/bin/python -m soccer_coach.sim.learn --fresh               # 사전지식(toy)에서 3경기
+.venv/bin/python -m soccer_coach.sim.learn --fresh --prior none  # 아무것도 모르는 코치로
 .venv/bin/python -m soccer_coach.sim.learn --matches 5 --speed 3 # 이어서 5경기 더
 .venv/bin/python -m soccer_coach.sim.learn --practice 100        # 경기 사이 빠른 연습 100경기
 .venv/bin/python -m soccer_coach.sim.learn --same-seed           # 같은 상대·같은 seed 반복
@@ -87,8 +89,10 @@ DQN이 느린 이유: 승점(3/1/0)의 잡음에 비해 행동 간 Q값 차이�
   밀집수비, 지고 있을 때 압박, 체력 소모 속도, 퇴장 확률)를 경기마다 무작위로 뽑는다 (`sim/opponents.py`).
 - **매 5분 최선의 선택**: 지금까지 배운 확률로 계획한 기대 승점이 가장 높은 결정을 고른다.
   가끔(처음 50%, 경험이 쌓이면 10%) 다른 결정을 시도한다. 안 그러면 더 나은 선택을 영영 모른다.
-- **경기가 끝나면 확률 수정**: 그 경기 결과로 신경망이 믿는 "다음 5분 득점·실점·퇴장·피로 확률"을
-  업데이트하고 다시 계획한다. 처음엔 모든 확률이 1/3(아무것도 모름)이다.
+- **경기가 끝나면 확률 수정**: 그 경기 결과로 "다음 5분 득점·실점·퇴장·피로 확률"을 업데이트하고 다시
+  계획한다. 기본은 **사전지식 + 보정**: 사전지식 모델(`--prior`, 기본 toy)의 예측에서 출발하고,
+  신경망은 그 예측과의 차이만 배운다. 경기가 적으면 사전지식을 따르고, 쌓일수록 경험이 반영된다.
+  `--prior none`이면 처음엔 모든 확률이 1/3(아무것도 모름)이다.
 - 경기마다 상대 정보 공개, 코치가 믿는 확률 변화(학습 전 → 후), 처음 보는 상대 40팀 상대 실력이 나온다.
   코치는 `runs/online/`에 저장돼 다음 실행 때 이어서 배운다.
 
@@ -96,13 +100,19 @@ DQN이 느린 이유: 승점(3/1/0)의 잡음에 비해 행동 간 Q값 차이�
 
 | 코치 | 기대 승점 |
 |---|---|
-| 학습 안 된 코치 | 0.94 |
-| 경기마다 학습, 400경기 후 / 2000경기 후 | ≈1.18 / ≈1.26 |
-| 고정 규칙 (지면 공격, 이기면 수비) | 1.17 |
-| 기본 상대용 MDP (상대 정보 없음) | 1.28 |
-| 상대를 다 아는 최적 | 1.31 |
+| 아무것도 모르는 코치 (= 아무것도 안 바꾸기) | 1.126 |
+| 아무것도 모르는 코치, 400경기 학습 후 | 1.084 |
+| 일부러 틀린 사전지식 + 보정: 처음 → 400경기 후 | 1.176 → 1.276 |
+| 맞는 사전지식(toy) + 보정: 처음 → 400경기 후 | 1.284 → 1.282 |
+| 고정 규칙 (지면 공격, 이기면 수비) | 1.174 |
+| 기본 상대용 MDP (상대 정보 없음) | 1.284 |
+| 상대를 다 아는 최적 | 1.305 |
 
-몇 경기로는 확률이 바뀌는 것까지가 현실적이고, 실력은 수백~수천 경기에 걸쳐 오른다.
+아무것도 모르는 상태에서 배우면 400경기로는 오르지 않는다: (상황, 결정)마다 관측이 몇 번뿐이라
+예측 오차가 결정 간 실제 차이보다 크고, 계획이 그 오차를 유리한 쪽으로 골라 쓴다 (#61).
+사전지식에서 출발하면 틀린 사전지식이라도 경험으로 고쳐지며 오른다.
 같은 seed만 반복(`--same-seed`)하면 그 경기의 운을 규칙으로 외워서 일반 실력은 떨어진다.
 
-지금은 손으로 정한 toy 모델(`mdp/toy_model.py`)을 쓴다. 데이터로 추정한 모델이 들어오면 교체된다.
+전이모델은 세 가지다 (`--model`): 손으로 정한 `toy`(`mdp/toy_model.py`), StatsBomb 230경기로 추정한
+`data`, toy를 사전분포로 둔 `hybrid`(`data/`). 데이터 모델은 관측 교란 때문에 계수를 인과적 전술 효과로
+읽을 수 없고, 모델 간 강건성은 `sim/cross_eval.py`, `sim/robust_eval.py`가 평가한다.

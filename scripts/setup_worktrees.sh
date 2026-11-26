@@ -12,7 +12,7 @@ for agent in claude codex antigravity; do
   if [ -d "$dest" ]; then echo "skip: $dest already exists"; continue; fi
   git -C "$ROOT" worktree add -B "agent/$agent" "$dest" origin/main
   if [ "${SKIP_VENV:-0}" != 1 ]; then
-    (cd "$dest" && python3 -m venv .venv && .venv/bin/pip install -q -e ".[dev]")
+    (cd "$dest" && python3 -m venv .venv && .venv/bin/pip install -q -e ".[data,viz,dev]")
   fi
 done
 git -C "$ROOT" worktree list
