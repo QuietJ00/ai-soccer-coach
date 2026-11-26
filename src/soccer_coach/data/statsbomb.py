@@ -55,6 +55,15 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from soccer_coach.data.events import (
+    event_clock as _clock,
+)
+from soccer_coach.data.events import (
+    event_minute as _minute,
+)
+from soccer_coach.data.events import (
+    event_name as _name,
+)
 from soccer_coach.data.proxies import (
     aggregate_substitutions,
     completed_final_third_pass,
@@ -62,6 +71,7 @@ from soccer_coach.data.proxies import (
     stance_from_formation,
     substitution_changes,
 )
+from soccer_coach.data.serialization import write_json
 from soccer_coach.mdp.spaces import MAX_SUBS, N_STEPS, Fatigue, clip_score_diff
 
 FATIGUE_THRESHOLDS = (40.0, 70.0)
@@ -124,10 +134,7 @@ def _records(value: Any) -> list[dict[str, Any]]:
 
 
 def _write_json(path: Path, value: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(path.suffix + ".tmp")
-    temporary.write_text(json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    write_json(path, value, ensure_ascii=False, newline=False)
 
 
 class StatsBombCache:
@@ -164,18 +171,6 @@ class StatsBombCache:
         return self._get(
             f"events/{match_id}.json", lambda sb: sb.events(match_id, fmt="json", creds={})
         )
-
-
-def _name(value: Any) -> str:
-    return value.get("name", "") if isinstance(value, Mapping) else str(value or "")
-
-
-def _minute(event: Mapping[str, Any]) -> float:
-    return float(event.get("minute", 0)) + float(event.get("second", 0)) / 60
-
-
-def _clock(event: Mapping[str, Any]) -> tuple[int, float, int]:
-    return int(event["period"]), _minute(event), int(event.get("index", 0))
 
 
 def _bin(event: Mapping[str, Any]) -> int:

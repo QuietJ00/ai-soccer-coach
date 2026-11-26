@@ -28,6 +28,7 @@ from typing import Any
 
 import numpy as np
 
+from soccer_coach.data.serialization import write_json
 from soccer_coach.data.transition_model import FEATURE_NAMES, features
 from soccer_coach.mdp.spaces import Action, State
 
@@ -100,7 +101,16 @@ def fit_softmax(
             return beta
         covariance = -probabilities[:, :, None] * probabilities[:, None, :]
         covariance[:, np.arange(2), np.arange(2)] += probabilities
-        hessian = np.einsum("ni,nj,nab->iajb", x, x, covariance).reshape(beta.size, beta.size)
+        # Same (feature, class, feature, class) ordering as beta.ravel().
+        # Three symmetric BLAS products avoid a four-dimensional row reduction.
+        blocks = np.empty((x.shape[1], 2, x.shape[1], 2))
+        for a in range(2):
+            for b in range(a, 2):
+                block = (x * covariance[:, a, b : b + 1]).T @ x
+                blocks[:, a, :, b] = block
+                if a != b:
+                    blocks[:, b, :, a] = block.T
+        hessian = blocks.reshape(beta.size, beta.size)
         hessian += np.diag(penalty.ravel())
         direction = np.linalg.lstsq(hessian, gradient.ravel(), rcond=None)[0].reshape(beta.shape)
         old, step = objective(beta), 1.0
@@ -188,12 +198,7 @@ class SoftmaxModel:
             "coefficients": self.coefficients.tolist(),
             "metadata": self.metadata,
         }
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temporary = path.with_suffix(path.suffix + ".tmp")
-        temporary.write_text(
-            json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8"
-        )
-        temporary.replace(path)
+        write_json(path, payload)
 
     @classmethod
     def load(cls, path: Path = DEFAULT_OUTPUT) -> SoftmaxModel:
@@ -218,67 +223,32 @@ def train_pipeline(
     CSVs need no red-card columns: only scoring is evaluated. All actual
     goal/xG/state fields are validated before hashing or filtering rows.
     """
-    from soccer_coach.data.estimation import poisson_log_likelihood
-    from soccer_coach.data.fit import (
-        _enum,
-        _fit_coefficients,
-        _with_fatigue,
+    from soccer_coach.data.dataset import (
         design_matrix,
-        input_provenance,
-        split_matches,
-        state_action,
-        validate_intervals,
+        prepare_intervals,
+        toy_goal_rates,
+        with_fatigue,
     )
-    from soccer_coach.data.statsbomb import (
-        FATIGUE_SPLIT_SEED,
-        FATIGUE_THRESHOLDS,
-        calibrate_fatigue_thresholds,
-    )
-    from soccer_coach.mdp.spaces import SubType
-    from soccer_coach.mdp.toy_model import ToyTransitionModel
+    from soccer_coach.data.fit import select_poisson_goal_model
+    from soccer_coach.data.statsbomb import FATIGUE_SPLIT_SEED
 
     if not l2_grid or not poisson_l2_grid:
         raise ValueError("L2 grids must not be empty")
-    validate_intervals(table, require_red_cards=False, allow_exhausted_substitutions=True)
-    provenance = input_provenance(table)
-    invalid = (table.subs_left == 0) & table.sub_type.map(
-        lambda value: _enum(SubType, value) is not SubType.NONE
-    )
-    table = table.loc[~invalid].copy()
-    validate_intervals(table, require_red_cards=False)
-    split = split_matches(table)
-    cutoffs = [None]
-    if "fatigue_minutes" in table:
-        if not np.isfinite(table.fatigue_minutes.to_numpy(dtype=float)).all():
-            raise ValueError("fatigue_minutes must be finite")
-        cutoffs = list(
-            dict.fromkeys([calibrate_fatigue_thresholds(table, split["train"]), FATIGUE_THRESHOLDS])
+    prepared = prepare_intervals(table, require_red_cards=False)
+    table, split = prepared.table, prepared.split
+    selection = select_poisson_goal_model(table, split, prepared.cutoffs, l2_grid=poisson_l2_grid)
+    poisson_beta = np.stack(selection.coefficients, axis=1)
+    poisson_trials = [
+        dict(
+            target=t["target"],
+            l2=t["l2"],
+            thresholds=t["thresholds"],
+            held_out_count_ll=t["held_out_goal_ll"],
         )
-    poisson_trials, best_poisson = [], None
-    # Exactly data.fit's goal selection: all valid train/held-out rows, count LL.
-    for thresholds in cutoffs:
-        labeled = _with_fatigue(table, thresholds)
-        train = labeled[labeled.match_id.isin(split["train"])]
-        held = labeled[labeled.match_id.isin(split["held_out"])]
-        x_train, x_held = design_matrix(train), design_matrix(held)
-        goals = train[["goals_for", "goals_against"]].to_numpy(dtype=float)
-        for target in ("xg", "goals"):
-            targets = train[[f"{target}_for", f"{target}_against"]].to_numpy(dtype=float)
-            for l2 in poisson_l2_grid:
-                coef, _ = _fit_coefficients(x_train, targets, goals, target=target, l2=float(l2))
-                beta = np.stack(coef, axis=1)
-                score = poisson_log_likelihood(
-                    held[["goals_for", "goals_against"]].to_numpy(dtype=float),
-                    np.exp(np.clip(x_held @ beta, -30, 30)),
-                )
-                trial = dict(
-                    target=target, l2=float(l2), thresholds=thresholds, held_out_count_ll=score
-                )
-                poisson_trials.append(trial)
-                if best_poisson is None or score > best_poisson[0]:
-                    best_poisson = (score, beta, trial)
-    _, poisson_beta, poisson_selected = best_poisson
-    labeled = _with_fatigue(table, poisson_selected["thresholds"])
+        for t in selection.trials
+    ]
+    poisson_selected = next(t for t in poisson_trials if t["held_out_count_ll"] == selection.score)
+    labeled = with_fatigue(table, selection.thresholds)
     sets, labels, sizes = {}, {}, {}
     for name, ids in split.items():
         rows = labeled[labeled.match_id.isin(ids)]
@@ -300,12 +270,11 @@ def train_pipeline(
             best = (score, beta, float(l2))
     held_score, coefficients, selected_l2 = best
     constant = np.bincount(labels["train"], minlength=3) / len(labels["train"])
-    toy = ToyTransitionModel()
 
     def evaluate(name: str) -> dict[str, float]:
         rows, y = sets[name], labels[name]
         x = design_matrix(rows)
-        toy_rates = np.array([toy.goal_rates(*state_action(row)) for row in rows.itertuples()])
+        toy_rates = toy_goal_rates(rows)
         predictions = {
             "constant": np.broadcast_to(constant, (len(rows), 3)),
             "toy": poisson_three_class(toy_rates),
@@ -318,10 +287,10 @@ def train_pipeline(
     # First and only test scoring, after freezing all model/preprocessing choices.
     test_scores = evaluate("test")
     report = dict(
-        **provenance,
+        **prepared.provenance,
         split_seed=FATIGUE_SPLIT_SEED,
         split_match_ids=split,
-        excluded_exhausted_substitution_rows=int(invalid.sum()),
+        excluded_exhausted_substitution_rows=prepared.excluded,
         sizes=sizes,
         both_scored_rule="exclude; predictions conditional on not both scoring",
         selected_l2=selected_l2,
@@ -338,7 +307,7 @@ def train_pipeline(
 
 def render_report(model: SoftmaxModel, report: dict[str, Any]) -> str:
     """Include the result/limitations needed for the orchestrator's PR description."""
-    from soccer_coach.data.fit import association_direction
+    from soccer_coach.data.report import association_direction
 
     selected = report["poisson_selected"]
     scores = report["test_ll"]

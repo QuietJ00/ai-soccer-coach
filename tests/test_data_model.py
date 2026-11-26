@@ -646,3 +646,201 @@ def test_report_describes_exact_reference_multipliers_and_test_reuse(synthetic_t
     assert "attack unchanged; conceding unchanged" in text
     assert "same 35-match test split" in text
     assert "not new independent confirmatory test sets" in text
+
+
+@pytest.mark.parametrize("feature_set", ["full", "state_only"])
+def test_cached_outcomes_exactly_match_uncached_factorization(model, feature_set):
+    from collections import defaultdict
+    from itertools import product
+
+    from soccer_coach.mdp.spaces import clip_score_diff
+
+    fitted = DataTransitionModel(
+        model.coef_for,
+        model.coef_against,
+        model.fatigue_probabilities,
+        model.red_probabilities,
+        metadata={"feature_set": feature_set},
+    )
+    for half, score, man, fatigue in product((0, 9), range(-2, 3), range(-1, 2), Fatigue):
+        state = State(half, score, 5, man, fatigue)
+        for action in legal_actions(state):
+            x = features(state, action, include_actions=feature_set == "full")
+            us, them = (
+                -math.expm1(-math.exp(max(-30.0, min(30.0, float(x @ coef)))))
+                for coef in (fitted.coef_for, fitted.coef_against)
+            )
+            goals = (
+                (0, (1 - us) * (1 - them) + us * them),
+                (1, us * (1 - them)),
+                (-1, (1 - us) * them),
+            )
+            sub = action.sub is not SubType.NONE
+            expected = defaultdict(float)
+            for diff, pg in goals:
+                for f, pf in enumerate(
+                    fitted.fatigue_probabilities[fatigue, int(half >= 9), int(sub)]
+                ):
+                    for red, pr in zip((0, -1, 1), fitted.red_probabilities, strict=True):
+                        probability = float(pg * pf * pr)
+                        if probability:
+                            nxt = State(
+                                state.t + 1,
+                                clip_score_diff(score + diff),
+                                5 - sub,
+                                max(-1, min(1, man + red)),
+                                Fatigue(f),
+                            )
+                            expected[nxt] += probability
+            assert fitted.outcomes(state, action) == list(expected.items())
+            shifted = replace(state, t=half + 8, subs_left=1)
+            assert fitted.outcomes(shifted, action) == [
+                (replace(nxt, t=shifted.t + 1, subs_left=1 - sub), p) for nxt, p in expected.items()
+            ]
+    assert len(fitted._outcome_cache) == 1080
+
+
+def test_outcome_cache_reuses_distribution_and_isolates_returned_lists(model, monkeypatch):
+    fitted = DataTransitionModel(
+        model.coef_for, model.coef_against, model.fatigue_probabilities, model.red_probabilities
+    )
+    state = initial_state()
+    action = Action(Stance.ATTACKING, SubType.ATTACKING)
+    expected = fitted.outcomes(state, action)
+
+    def unexpected_prediction(*args):
+        pytest.fail("warm transition distribution recomputed goal rates")
+
+    monkeypatch.setattr(fitted, "goal_rates", unexpected_prediction)
+    returned = fitted.outcomes(state, action)
+    returned.clear()
+    assert fitted.outcomes(state, action) == expected
+    shifted = replace(state, t=8, subs_left=2)
+    assert fitted.outcomes(shifted, action) == [
+        (replace(nxt, t=9, subs_left=1), p) for nxt, p in expected
+    ]
+    assert len(fitted._outcome_cache) == 1
+    with pytest.raises(ValueError, match="substitutions left"):
+        fitted.outcomes(replace(state, subs_left=0), action)
+    with pytest.raises(ValueError, match="terminal"):
+        fitted.outcomes(replace(state, t=N_STEPS), action)
+    assert model._outcome_cache is not fitted._outcome_cache
+
+
+@pytest.mark.parametrize("feature_set", ["full", "state_only"])
+def test_vectorized_dataset_features_and_toy_rates_match_public_models(
+    synthetic_table, feature_set
+):
+    from soccer_coach.data.dataset import design_matrix, state_action, toy_goal_rates
+
+    table = synthetic_table.iloc[:720].sample(frac=1, random_state=3).copy()
+    # Mixed names/codes, nonconsecutive indices and every action/fatigue level.
+    table["fatigue"] = table.fatigue.astype(object)
+    table.loc[table.index[::2], "fatigue"] = table.loc[table.index[::2], "fatigue"].map(
+        lambda name: Fatigue[name].value
+    )
+    pairs = [state_action(row) for row in table.itertuples()]
+    expected = np.stack(
+        [features(state, action, include_actions=feature_set == "full") for state, action in pairs]
+    )
+    assert np.array_equal(design_matrix(table, feature_set=feature_set), expected)
+    toy = ToyTransitionModel()
+    assert np.array_equal(toy_goal_rates(table), [toy.goal_rates(*pair) for pair in pairs])
+
+
+def test_vectorized_fatigue_pairs_preserve_group_order_and_gaps(synthetic_table):
+    from soccer_coach.data.dataset import fatigue_observations, state_action
+
+    table = synthetic_table.iloc[:180].sample(frac=1, random_state=19).iloc[::2]
+    expected, projected = [], 0
+    for _, group in table.groupby(["match_id", "team"], sort=False):
+        rows = list(group.sort_values("t").itertuples())
+        for row, nxt in zip(rows, rows[1:], strict=False):
+            if nxt.t != row.t + 1:
+                continue
+            state, action = state_action(row)
+            sub = action.sub is not SubType.NONE
+            observed = Fatigue[nxt.fatigue].value
+            support = fatigue_support(state.fatigue, sub)
+            target = min(support, key=lambda level: abs(level - observed))
+            projected += target != observed
+            expected.append((int(state.fatigue), int(state.t >= 9), int(sub), target))
+    assert expected and projected
+    assert fatigue_observations(table) == (expected, projected)
+
+
+def test_grid_size_does_not_repeat_dataset_or_frequency_preparation(synthetic_table, monkeypatch):
+    from collections import Counter
+
+    from soccer_coach.data import dataset, fit
+
+    calls = Counter()
+
+    def track(module, name):
+        original = getattr(module, name)
+
+        def counted(*args, **kwargs):
+            calls[name] += 1
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(module, name, counted)
+
+    for module, name in (
+        (dataset, "validate_intervals"),
+        (fit, "design_matrix"),
+        (fit, "fatigue_observations"),
+        (fit, "red_observations"),
+        (fit, "_frequency_counts"),
+    ):
+        track(module, name)
+    table = synthetic_table.iloc[:720].copy()
+    table["fatigue_minutes"] = table.t * 5.0
+    results = []
+    for strengths, smoothing in (((1.0,), (1.0,)), ((0.1, 1.0, 10.0), (0.1, 1.0, 10.0))):
+        calls.clear()
+        fit.train_pipeline(
+            table,
+            l2_grid=strengths,
+            k_grid=smoothing,
+            bootstrap=1,
+            include_bootstrap=False,
+            feature_set="state_only",
+        )
+        results.append(calls.copy())
+    assert results[0] == results[1]
+    assert calls["validate_intervals"] == calls["_frequency_counts"] == 1
+    assert calls["fatigue_observations"] == calls["red_observations"] == 2
+
+
+def test_hybrid_skips_discarded_data_reference_bootstrap(synthetic_table, monkeypatch):
+    from soccer_coach.data import fit
+
+    original = fit.bootstrap_coefficients
+    calls = []
+
+    def record(training, model, **kwargs):
+        calls.append((model.metadata.get("prior", "zero"), model.metadata["feature_set"]))
+        return original(training, model, **kwargs)
+
+    monkeypatch.setattr(fit, "bootstrap_coefficients", record)
+    _, report = fit.train_pipeline(
+        synthetic_table.iloc[:720],
+        l2_grid=(1.0,),
+        k_grid=(1.0,),
+        alpha_prior_grid=(1.0,),
+        bootstrap=1,
+        prior="toy",
+    )
+    assert calls == [("toy", "full"), ("zero", "state_only")]
+    assert report["bootstrap"]["replicates"] == report["ablation"]["bootstrap"]["replicates"] == 1
+
+
+def test_committed_ll_report_and_initial_value_are_preserved(model):
+    from soccer_coach.data.report import render_report
+
+    hybrid = model.metadata.get("prior") == "toy"
+    report = DEFAULT_PARAMS.with_name("REPORT_HYBRID.md" if hybrid else "REPORT.md")
+    assert render_report(model.metadata) == report.read_text(encoding="utf-8")
+    values, _ = solve(model, RewardScheme.LEAGUE, sub_cost=0.02)
+    expected = 1.5929647135316407 if hybrid else 1.726520955058014
+    assert values[initial_state()] == pytest.approx(expected, abs=1e-12, rel=0)

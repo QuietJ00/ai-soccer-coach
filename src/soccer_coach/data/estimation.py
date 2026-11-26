@@ -114,3 +114,35 @@ def laplace_probabilities(counts: np.ndarray, k: float) -> np.ndarray:
         raise ValueError("smoothing k must be finite and nonnegative")
     total = float(values.sum()) + k * len(values)
     return (values + k) / total if total else np.full(len(values), 1 / len(values))
+
+
+def fit_coefficients(
+    x: np.ndarray,
+    targets: np.ndarray,
+    goals: np.ndarray,
+    *,
+    target: str,
+    l2: float,
+    prior_means: np.ndarray | None = None,
+) -> tuple[list[np.ndarray], list[float]]:
+    """Poisson MLE/MAP (lectures 6/7), with training-only xG calibration.
+
+    Unused columns retain their prior means when l2>0 (zero in the old path).
+    """
+    active = np.any(x != 0, axis=0)
+    reduced = x if active.all() else x[:, active]
+    coefficients, scales = [], []
+    for side in range(2):
+        y = targets[:, side]
+        centre = np.zeros(x.shape[1]) if prior_means is None else prior_means[side]
+        coef = centre.copy() if l2 > 0 else np.zeros(x.shape[1])
+        coef[active] = fit_poisson(reduced, y, l2=l2, prior_mean=centre[active])
+        scale = 1.0
+        if target == "xg":
+            if y.sum() <= 0:
+                raise ValueError("xG calibration requires positive training xG totals")
+            scale = max(1e-12, float(goals[:, side].sum() / y.sum()))
+            coef[0] += math.log(scale)
+        coefficients.append(coef)
+        scales.append(scale)
+    return coefficients, scales
