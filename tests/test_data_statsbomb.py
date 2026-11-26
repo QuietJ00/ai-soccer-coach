@@ -86,6 +86,8 @@ def test_anomalous_early_second_half_goal_is_not_assigned_to_first_half(events):
     home = table(fixture).query("team == 'Home'").set_index("t")
     assert home.loc[:8, "goals_for"].sum() == 0
     assert home.loc[9, "goals_for"] == 1
+    assert home.loc[9, "score_diff"] == 0
+    assert home.loc[10, "score_diff"] == 1
 
 
 def test_seconds_order_events_before_index_and_respect_interval_boundaries(events):
