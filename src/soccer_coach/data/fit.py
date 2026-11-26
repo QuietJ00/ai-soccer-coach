@@ -97,8 +97,15 @@ def state_action(row: Any) -> tuple[State, Action]:
     )
 
 
-def validate_intervals(table: pd.DataFrame) -> None:
+def validate_intervals(
+    table: pd.DataFrame,
+    *,
+    require_red_cards: bool = True,
+    allow_exhausted_substitutions: bool = False,
+) -> None:
     """Fail visibly on stale tables, missing states, or invalid event counts."""
+    if not isinstance(table, pd.DataFrame):
+        raise ValueError("intervals must be a pandas DataFrame")
     required = {
         "match_id",
         "team",
@@ -116,6 +123,8 @@ def validate_intervals(table: pd.DataFrame) -> None:
         "red_cards_for",
         "red_cards_against",
     }
+    if not require_red_cards:
+        required -= {"red_cards_for", "red_cards_against"}
     missing = required - set(table.columns)
     if missing:
         raise ValueError(f"missing columns {sorted(missing)}; rebuild with data.statsbomb")
@@ -134,6 +143,8 @@ def validate_intervals(table: pd.DataFrame) -> None:
         "red_cards_for",
         "red_cards_against",
     ):
+        if column not in required:
+            continue
         values = table[column].to_numpy(dtype=float)
         if not np.isfinite(values).all() or (values != np.floor(values)).any():
             raise ValueError(f"{column} must contain finite integers")
@@ -145,6 +156,8 @@ def validate_intervals(table: pd.DataFrame) -> None:
         "red_cards_for",
         "red_cards_against",
     ):
+        if column not in required:
+            continue
         values = table[column].to_numpy(dtype=float)
         if not np.isfinite(values).all() or (values < 0).any():
             raise ValueError(f"{column} must be finite and nonnegative")
@@ -157,8 +170,64 @@ def validate_intervals(table: pd.DataFrame) -> None:
             and -1 <= state.man_adv <= 1
         ):
             raise ValueError("state outside shared MDP space")
-        if state.subs_left == 0 and action.sub is not SubType.NONE:
+        if (
+            not allow_exhausted_substitutions
+            and state.subs_left == 0
+            and action.sub is not SubType.NONE
+        ):
             raise ValueError("substitution label with no substitutions left")
+
+
+def input_provenance(table: pd.DataFrame, *, include_frequencies: bool = False) -> dict[str, Any]:
+    """Hash canonical scoring inputs before filtering, shared by all model families.
+
+    Diagnostic/proxy-evidence columns do not affect fitting. Red counts are
+    transition-only inputs, so Poisson records their separate fingerprint as
+    well. This keeps the shared scoring hash comparable with red-free softmax
+    tables without hiding changes to the fitted transition observations.
+    """
+    columns = [
+        "match_id",
+        "team",
+        "t",
+        "score_diff",
+        "subs_left",
+        "man_adv",
+        "fatigue",
+        "stance_proxy",
+        "sub_type",
+        "xg_for",
+        "xg_against",
+        "goals_for",
+        "goals_against",
+    ]
+    if "fatigue_minutes" in table:
+        columns.append("fatigue_minutes")
+
+    def digest(names: list[str]) -> str:
+        canonical = table[names].copy()
+        for name, enum in (("fatigue", Fatigue), ("stance_proxy", Stance), ("sub_type", SubType)):
+            canonical[name] = canonical[name].map(lambda value, enum=enum: _enum(enum, value).name)
+        for name in set(names) - {"team", "fatigue", "stance_proxy", "sub_type"}:
+            canonical[name] = canonical[name].astype(float)
+        canonical = canonical.sort_values(["match_id", "team", "t"])
+        return hashlib.sha256(
+            canonical.to_csv(index=False, lineterminator="\n").encode()
+        ).hexdigest()
+
+    result = {"input_sha256": digest(columns), "input_sha256_columns": columns}
+    if include_frequencies:
+        frequency_columns = [*columns, "red_cards_for", "red_cards_against"]
+        result.update(
+            frequency_input_sha256=digest(frequency_columns),
+            frequency_input_sha256_columns=frequency_columns,
+        )
+    return result
+
+
+def association_direction(value: float, reference: float) -> str:
+    """Describe exact reference effects without assigning a spurious direction."""
+    return "higher" if value > reference else "lower" if value < reference else "unchanged"
 
 
 def design_matrix(table: pd.DataFrame, *, feature_set: str = "full") -> np.ndarray:
@@ -406,6 +475,7 @@ def train_pipeline(
     alpha_prior_grid: Sequence[float] = (0.0, 0.1, 1.0, 10.0, 100.0, 1000.0, 10000.0),
 ) -> tuple[DataTransitionModel, dict[str, Any]]:
     """Select by held-out scores, then evaluate once on actual test goal counts."""
+    validate_intervals(table, allow_exhausted_substitutions=True)
     input_table = table
     # Concussion/exceptional replacements can be recorded after the ordinary
     # allowance is exhausted. The shared action space cannot represent them;
@@ -500,12 +570,9 @@ def train_pipeline(
         ),
         "hybrid" if prior == "toy" else "data": best_score,
     }
-    digest = hashlib.sha256(
-        input_table.sort_values(["match_id", "team", "t"]).to_csv(index=False).encode()
-    ).hexdigest()
     report = {
         "source": "StatsBomb Open Data (input table; see input_sha256)",
-        "input_sha256": digest,
+        **input_provenance(input_table, include_frequencies=True),
         "excluded_exhausted_substitution_rows": excluded,
         "split_seed": FATIGUE_SPLIT_SEED,
         "split_match_ids": split,
@@ -610,6 +677,9 @@ def render_report(report: dict[str, Any]) -> str:
         "",
         f"Source: {report['source']}",
         f"Input SHA256: `{report['input_sha256']}`",
+        "Input SHA256 covers canonical shared scoring/state columns before row exclusion "
+        "(including fatigue_minutes when supplied), not diagnostic columns. "
+        "Poisson metadata separately fingerprints transition red-card inputs.",
         "",
         "| Split | Matches | Team intervals |",
         "|---|---:|---:|",
@@ -732,8 +802,8 @@ def render_report(report: dict[str, Any]) -> str:
         interpretation = (
             "baseline rate"
             if name == "intercept"
-            else f"attack {'higher' if value['for'] > 1 else 'lower'}; "
-            f"conceding {'higher' if value['against'] > 1 else 'lower'}"
+            else f"attack {association_direction(value['for'], 1)}; "
+            f"conceding {association_direction(value['against'], 1)}"
         )
         ci = intervals.get(name)
         bounds = {
@@ -809,6 +879,9 @@ def render_report(report: dict[str, Any]) -> str:
         "target, L2 and fatigue cutoffs; conditional fatigue+red likelihood selects k. "
         "The test split is evaluated once, after selection. Full grids and split IDs "
         "are stored in the saved parameter metadata.",
+        "The committed params.json, params_hybrid.json and softmax_params.json reuse the "
+        "same 35-match test split. These are model-family comparisons on an already "
+        "reported test split, not new independent confirmatory test sets.",
         "Bootstrap intervals condition on the selected target, L2 and preprocessing cutoffs; "
         "they do not include hyperparameter-selection uncertainty or guarantee nominal "
         "coverage after regularization. Match resampling accounts for within-match dependence, "

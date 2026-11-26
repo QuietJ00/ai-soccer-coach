@@ -186,7 +186,7 @@
     "fatigue_pairs": 5472,
     "projected_fatigue_pairs": 0,
     "source": "StatsBomb Open Data (input table; see input_sha256)",
-    "input_sha256": "7af5af22a1da312c496498bee439f0030bd9d75fdc79bcccbe6e377a9e3f54a7",
+    "input_sha256": "cd8275228c8207baff5a8f57d4dc9a1493b9a27f907880660299c5ad05408d4d",
     "excluded_exhausted_substitution_rows": 1,
     "split_seed": 42,
     "split_match_ids": {
@@ -1648,6 +1648,41 @@
       "never_change": 1.3333448063753803,
       "habitual_subs": 1.268373164256665,
       "chase_or_protect": 1.2996898425677175
-    }
+    },
+    "input_sha256_columns": [
+      "match_id",
+      "team",
+      "t",
+      "score_diff",
+      "subs_left",
+      "man_adv",
+      "fatigue",
+      "stance_proxy",
+      "sub_type",
+      "xg_for",
+      "xg_against",
+      "goals_for",
+      "goals_against",
+      "fatigue_minutes"
+    ],
+    "frequency_input_sha256": "50ff62525eb30e331cdf481829ff0b9d9d2a58aecf888f6b0587e0ac36bd1c2c",
+    "frequency_input_sha256_columns": [
+      "match_id",
+      "team",
+      "t",
+      "score_diff",
+      "subs_left",
+      "man_adv",
+      "fatigue",
+      "stance_proxy",
+      "sub_type",
+      "xg_for",
+      "xg_against",
+      "goals_for",
+      "goals_against",
+      "fatigue_minutes",
+      "red_cards_for",
+      "red_cards_against"
+    ]
   }
 }

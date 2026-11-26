@@ -180,8 +180,9 @@ def _clock(event: Mapping[str, Any]) -> tuple[int, float, int]:
 
 def _bin(event: Mapping[str, Any]) -> int:
     minute = _minute(event)
+    first = 0 if event["period"] == 1 else N_STEPS // 2
     last = N_STEPS // 2 - 1 if event["period"] == 1 else N_STEPS - 1
-    return min(last, int(minute // 5))
+    return max(first, min(last, int(minute // 5)))
 
 
 def _red(event: Mapping[str, Any]) -> bool:
@@ -322,8 +323,9 @@ def events_to_intervals(
     rows = []
     cursor = 0
     for t in range(N_STEPS):
-        boundary = (1 if t < 9 else 2, float(t * 5))
-        while cursor < len(ordered) and _clock(ordered[cursor])[:2] < boundary:
+        # Use the same clamped bins as observation counts so anomalous clocks
+        # cannot update the state before their goals/substitutions are observed.
+        while cursor < len(ordered) and _bin(ordered[cursor]) < t:
             event = ordered[cursor]
             team = _name(event.get("team"))
             if team in teams:

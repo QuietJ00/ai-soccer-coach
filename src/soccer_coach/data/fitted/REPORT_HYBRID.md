@@ -1,7 +1,8 @@
 # Prior-anchored hybrid transition model fit
 
 Source: StatsBomb Open Data (input table; see input_sha256)
-Input SHA256: `7af5af22a1da312c496498bee439f0030bd9d75fdc79bcccbe6e377a9e3f54a7`
+Input SHA256: `cd8275228c8207baff5a8f57d4dc9a1493b9a27f907880660299c5ad05408d4d`
+Input SHA256 covers canonical shared scoring/state columns before row exclusion (including fatigue_minutes when supplied), not diagnostic columns. Poisson metadata separately fingerprints transition red-card inputs.
 
 | Split | Matches | Team intervals |
 |---|---:|---:|
@@ -11,7 +12,7 @@ Input SHA256: `7af5af22a1da312c496498bee439f0030bd9d75fdc79bcccbe6e377a9e3f54a7`
 
 Excluded 1 rows with a substitution after the ordinary allowance was exhausted; the shared MDP cannot represent that action.
 
-Selected target=xg, L2=10.0, k=0.1, fatigue cutoffs=(40.0, 70.0).
+Selected target=xg, L2=10.0, k=0.1, fatigue cutoffs=[40.0, 70.0].
 Held-out goal LL=-0.519442; fatigue+red LL=-0.350862.
 LL is per team-interval; goal LL sums for/against using actual goal counts.
 
@@ -32,7 +33,7 @@ Mean goal log-likelihood (higher is better); regressions independently select ta
 | state_only | -0.520303 | -0.480301 |
 | hybrid | -0.519442 | -0.478206 |
 
-State-only: target=xg, L2=0.1, k=0.1, fatigue cutoffs=(40.0, 70.0). Retains score, time, manpower and pre-action fatigue; removes stance/sub indicators and the substitution reset from goal features. Transition mechanics are unchanged.
+State-only: target=xg, L2=0.1, k=0.1, fatigue cutoffs=[40.0, 70.0]. Retains score, time, manpower and pre-action fatigue; removes stance/sub indicators and the substitution reset from goal features. Transition mechanics are unchanged.
 
 ## Toy-centred Gaussian prior (MAP)
 
@@ -109,6 +110,7 @@ Policy rewards above are evaluated inside the fitted model, not on held-out matc
 COSE361: Poisson MLE/quasi-likelihood and frequency MLE (ML 6 p.34-35,66-74); L2 Gaussian-prior MAP (lecture 7); Laplace smoothing (ML 6 p.36). Conditional independence factorizes T (Bayes nets 3 p.34-43); half-specific fatigue stationarity (HMM 4 p.28); backward induction (MDP 5 p.46-49).
 
 Fits use training matches only. Whole-match 70/15/15 split preserves the loader's seed-42 training membership. Held-out actual-goal likelihood selects target, L2 and fatigue cutoffs; conditional fatigue+red likelihood selects k. The test split is evaluated once, after selection. Full grids and split IDs are stored in the saved parameter metadata.
+The committed params.json, params_hybrid.json and softmax_params.json reuse the same 35-match test split. These are model-family comparisons on an already reported test split, not new independent confirmatory test sets.
 Bootstrap intervals condition on the selected target, L2 and preprocessing cutoffs; they do not include hyperparameter-selection uncertainty or guarantee nominal coverage after regularization. Match resampling accounts for within-match dependence, but not repeated teams across matches. The ablation uses the same resampling seed and procedure; its CIs and selected settings are also stored in metadata.
 
 Stance and substitutions are observational and confounded by team strength, score and time; score/time controls do not establish causal tactical effects. Fatigue is a workload proxy with arbitrary discretization; substitutions are aggregated to one action, and out-of-support fatigue changes are projected. Sparse man-advantage/action cells and tournament-only sampling limit generalization. Unexpected coefficient signs describe the sample, not coaching advice.

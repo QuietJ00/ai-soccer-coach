@@ -20,7 +20,6 @@ only numpy; the offline CSV pipeline additionally needs the existing data extra.
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import math
 from collections.abc import Sequence
@@ -172,6 +171,7 @@ class SoftmaxModel:
             raise ValueError("coefficients must have shape (len(FEATURE_NAMES), 2)")
         if not np.isfinite(self.coefficients).all():
             raise ValueError("coefficients must be finite")
+        self.coefficients.setflags(write=False)
         self.metadata = dict(metadata or {})
 
     def predict(self, state: State, action: Action) -> np.ndarray:
@@ -189,7 +189,11 @@ class SoftmaxModel:
             "metadata": self.metadata,
         }
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        temporary = path.with_suffix(path.suffix + ".tmp")
+        temporary.write_text(
+            json.dumps(payload, indent=2, allow_nan=False) + "\n", encoding="utf-8"
+        )
+        temporary.replace(path)
 
     @classmethod
     def load(cls, path: Path = DEFAULT_OUTPUT) -> SoftmaxModel:
@@ -211,9 +215,8 @@ def train_pipeline(
 ) -> tuple[SoftmaxModel, dict[str, Any]]:
     """Reuse Poisson split/preprocessing/selection without its unrelated transition fits.
 
-    CSVs need no red-card columns: only scoring is evaluated. The existing
-    validator receives zero placeholders for those unused columns, never used
-    as training observations. All actual goal/xG/state fields are validated.
+    CSVs need no red-card columns: only scoring is evaluated. All actual
+    goal/xG/state fields are validated before hashing or filtering rows.
     """
     from soccer_coach.data.estimation import poisson_log_likelihood
     from soccer_coach.data.fit import (
@@ -221,6 +224,7 @@ def train_pipeline(
         _fit_coefficients,
         _with_fatigue,
         design_matrix,
+        input_provenance,
         split_matches,
         state_action,
         validate_intervals,
@@ -235,14 +239,13 @@ def train_pipeline(
 
     if not l2_grid or not poisson_l2_grid:
         raise ValueError("L2 grids must not be empty")
-    digest = hashlib.sha256(
-        table.sort_values(["match_id", "team", "t"]).to_csv(index=False).encode()
-    ).hexdigest()
+    validate_intervals(table, require_red_cards=False, allow_exhausted_substitutions=True)
+    provenance = input_provenance(table)
     invalid = (table.subs_left == 0) & table.sub_type.map(
         lambda value: _enum(SubType, value) is not SubType.NONE
     )
     table = table.loc[~invalid].copy()
-    validate_intervals(table.assign(red_cards_for=0, red_cards_against=0))
+    validate_intervals(table, require_red_cards=False)
     split = split_matches(table)
     cutoffs = [None]
     if "fatigue_minutes" in table:
@@ -315,7 +318,7 @@ def train_pipeline(
     # First and only test scoring, after freezing all model/preprocessing choices.
     test_scores = evaluate("test")
     report = dict(
-        input_sha256=digest,
+        **provenance,
         split_seed=FATIGUE_SPLIT_SEED,
         split_match_ids=split,
         excluded_exhausted_substitution_rows=int(invalid.sum()),
@@ -335,6 +338,8 @@ def train_pipeline(
 
 def render_report(model: SoftmaxModel, report: dict[str, Any]) -> str:
     """Include the result/limitations needed for the orchestrator's PR description."""
+    from soccer_coach.data.fit import association_direction
+
     selected = report["poisson_selected"]
     scores = report["test_ll"]
     delta_poisson = scores["softmax"] - scores["poisson"]
@@ -344,6 +349,8 @@ def render_report(model: SoftmaxModel, report: dict[str, Any]) -> str:
         "",
         "Source: local StatsBomb Open Data interval table (no network).",
         f"Input SHA256: `{report['input_sha256']}`.",
+        "Input SHA256 covers canonical shared scoring/state columns before row exclusion "
+        "(including fatigue_minutes when supplied), not diagnostic or red-card columns.",
         f"Whole-match 70/15/15 split, seed={report['split_seed']}; reuses data.fit.split_matches.",
         "",
         "| Split | Matches | Team intervals | Both scored excluded | Scored intervals |",
@@ -421,8 +428,8 @@ def render_report(model: SoftmaxModel, report: dict[str, Any]) -> str:
         if name.startswith(("stance:", "man:")):
             lines.append(
                 f"| {name} | {us:+.6f} | {them:+.6f} | "
-                f"scoring odds {'higher' if us > 0 else 'lower'}; "
-                f"conceding odds {'higher' if them > 0 else 'lower'} |"
+                f"scoring odds {association_direction(us, 0)}; "
+                f"conceding odds {association_direction(them, 0)} |"
             )
     lines += [
         "",

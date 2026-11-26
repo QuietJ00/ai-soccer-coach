@@ -111,13 +111,18 @@ def test_reject_nonfinite_or_invalid_parameter_distributions(model):
 
 
 def test_committed_model_solves_and_dominates_fixed_baselines(model):
+    from soccer_coach.data.fit import policy_values
     from soccer_coach.sim.baselines import BASELINES
 
     values, policy = solve(model, RewardScheme.LEAGUE, sub_cost=0.02)
+    reported = policy_values(model)
+    assert set(reported) == {"optimal", *BASELINES}
+    assert reported["optimal"] == values[initial_state()]
     assert len(policy) == sum(not state.is_terminal for state in all_states())
     assert 0 <= values[initial_state()] <= 3
-    for baseline in BASELINES.values():
+    for name, baseline in BASELINES.items():
         fixed = evaluate_policy(model, baseline, RewardScheme.LEAGUE, sub_cost=0.02)
+        assert reported[name] == fixed[initial_state()]
         assert values[initial_state()] >= fixed[initial_state()] - 1e-10
 
 
@@ -268,6 +273,25 @@ def test_bad_poisson_targets(target):
         fit_poisson(np.ones((2, 1)), np.array(target))
 
 
+@pytest.mark.parametrize("tolerance", [math.nan, math.inf, -math.inf, 0, -1])
+def test_poisson_rejects_invalid_tolerance(tolerance):
+    with pytest.raises(ValueError, match="convergence"):
+        fit_poisson(np.ones((2, 1)), np.ones(2), tolerance=tolerance)
+
+
+@pytest.mark.parametrize("log_rate", [-1000, -30, 30, 1000])
+def test_goal_rates_clamp_each_linear_predictor(model, log_rate):
+    us, them = np.zeros(len(FEATURE_NAMES)), np.zeros(len(FEATURE_NAMES))
+    us[0], them[0] = log_rate, -log_rate
+    extreme = DataTransitionModel(us, them, model.fatigue_probabilities, model.red_probabilities)
+    state = State(10, -1, 2, 1, Fatigue.HIGH)
+    action = Action(Stance.ATTACKING, SubType.ATTACKING)
+    expected = math.exp(max(-30, min(30, log_rate)))
+    opposite = math.exp(max(-30, min(30, -log_rate)))
+    assert extreme.goal_rates(state, action) == pytest.approx([expected, opposite], abs=0)
+    assert sum(p for _, p in extreme.outcomes(state, action)) == pytest.approx(1)
+
+
 def test_laplace_smoothing_and_unsmoothed_counts():
     assert laplace_probabilities(np.array([10, 0, 0]), 1) == pytest.approx(
         [11 / 13, 1 / 13, 1 / 13]
@@ -393,7 +417,7 @@ def test_frequency_pairing_projection_and_clipped_reds(synthetic_table):
     table["man_adv"] = 1  # clipped state does not erase another opponent dismissal
     table.loc[table.index[0], "red_cards_against"] = 1
     assert red_observations(table).tolist() == [2, 0, 0, 0]
-    probabilities, reds, counts = fit_frequencies(table.sample(frac=1), 0)
+    probabilities, reds, counts = fit_frequencies(table.sample(frac=1, random_state=0), 0)
     assert counts == {"fatigue_pairs": 2, "projected_fatigue_pairs": 2}
     assert probabilities[0, 0, 0].tolist() == [0, 1, 0]
     assert reds == pytest.approx([0.75, 0, 0.25])
@@ -531,3 +555,94 @@ def test_state_only_ablation_removes_all_action_goal_features(synthetic_table, t
     assert restored.outcomes(state, Action(Stance.ATTACKING, SubType.ATTACKING)) == model.outcomes(
         state, Action(Stance.ATTACKING, SubType.ATTACKING)
     )
+
+
+def test_frequency_log_likelihood_scores_factors_and_terminal_reds(synthetic_table, model):
+    from soccer_coach.data.fit import frequency_log_likelihood
+
+    table = synthetic_table.iloc[:4].copy()
+    table["t"] = [16, 16, 17, 17]
+    table["fatigue"] = ["LOW", "LOW", "MID", "MID"]
+    table["sub_type"] = "NONE"
+    table.loc[table.index[-1], "red_cards_for"] = 1
+    fatigue = model.fatigue_probabilities.copy()
+    fatigue[0, 1, 0] = [0.75, 0.25, 0]
+    scored = DataTransitionModel(model.coef_for, model.coef_against, fatigue, [0.5, 0.25, 0.25])
+    red_ll = (3 * math.log(0.5) + math.log(0.25)) / 4
+    assert frequency_log_likelihood(scored, table) == pytest.approx(math.log(0.25) + red_ll)
+    gapped = table.assign(t=[14, 14, 17, 17])
+    assert frequency_log_likelihood(scored, gapped) == pytest.approx(red_ll)
+    fatigue[0, 1, 0] = [1, 0, 0]
+    zero = DataTransitionModel(model.coef_for, model.coef_against, fatigue, [1, 0, 0])
+    assert frequency_log_likelihood(zero, table) == pytest.approx(1.25 * math.log(1e-300))
+
+
+def test_exhausted_substitution_rows_are_excluded_before_splitting(synthetic_table):
+    import pandas as pd
+
+    from soccer_coach.data.fit import train_pipeline
+
+    table = synthetic_table.iloc[:720].copy()
+    exceptional = table.iloc[:1].assign(
+        match_id=999, subs_left=0, sub_type="ATTACKING", goals_for=1000, xg_for=1000
+    )
+    options = dict(l2_grid=(1.0,), k_grid=(1.0,), bootstrap=1, feature_set="state_only")
+    clean, expected = train_pipeline(table, **options)
+    fitted, report = train_pipeline(pd.concat([table, exceptional], ignore_index=True), **options)
+    assert report["excluded_exhausted_substitution_rows"] == 1
+    assert report["split_match_ids"] == expected["split_match_ids"]
+    assert report["sizes"] == expected["sizes"]
+    assert report["test_goal_ll"] == expected["test_goal_ll"]
+    np.testing.assert_array_equal(fitted.coef_for, clean.coef_for)
+    np.testing.assert_array_equal(fitted.fatigue_probabilities, clean.fatigue_probabilities)
+    assert report["input_sha256"] != expected["input_sha256"]  # provenance precedes exclusions
+
+
+def test_input_fingerprints_use_canonical_modeled_columns(synthetic_table):
+    from soccer_coach.data.fit import input_provenance
+
+    table = synthetic_table.iloc[:36].copy()
+    expected = input_provenance(table, include_frequencies=True)
+    changed = table.sample(frac=1, random_state=7).iloc[:, ::-1].assign(diagnostic="unused")
+    changed["t"] = changed.t.astype(float)
+    changed["fatigue"] = changed.fatigue.map(lambda name: Fatigue[name].value)
+    assert input_provenance(changed, include_frequencies=True) == expected
+    red_free = table.drop(columns=["red_cards_for", "red_cards_against"])
+    assert input_provenance(red_free)["input_sha256"] == expected["input_sha256"]
+    changed.loc[changed.index[0], "red_cards_for"] = 1
+    provenance = input_provenance(changed, include_frequencies=True)
+    assert provenance["input_sha256"] == expected["input_sha256"]
+    assert provenance["frequency_input_sha256"] != expected["frequency_input_sha256"]
+    for column in expected["input_sha256_columns"]:
+        altered = table.copy()
+        if column == "team":
+            altered.loc[altered.index[0], column] = "Other"
+        elif column in ("fatigue", "stance_proxy", "sub_type"):
+            enum = {"fatigue": Fatigue, "stance_proxy": Stance, "sub_type": SubType}[column]
+            original = enum[altered.iloc[0][column]].value
+            altered.loc[altered.index[0], column] = enum((original + 1) % len(enum)).name
+        else:
+            altered.loc[altered.index[0], column] += 1
+        assert input_provenance(altered)["input_sha256"] != expected["input_sha256"]
+    with_minutes = table.assign(fatigue_minutes=10.0)
+    assert input_provenance(with_minutes)["input_sha256"] != expected["input_sha256"]
+    assert input_provenance(with_minutes.assign(fatigue_minutes=11.0)) != input_provenance(
+        with_minutes
+    )
+
+
+def test_report_describes_exact_reference_multipliers_and_test_reuse(synthetic_table):
+    from soccer_coach.data.fit import render_report, train_pipeline
+
+    _, report = train_pipeline(
+        synthetic_table.iloc[:720],
+        l2_grid=(1.0,),
+        k_grid=(1.0,),
+        bootstrap=1,
+        feature_set="state_only",
+    )
+    report["coefficient_multipliers"]["man:1"] = {"for": 1.0, "against": 1.0}
+    text = render_report(report)
+    assert "attack unchanged; conceding unchanged" in text
+    assert "same 35-match test split" in text
+    assert "not new independent confirmatory test sets" in text
