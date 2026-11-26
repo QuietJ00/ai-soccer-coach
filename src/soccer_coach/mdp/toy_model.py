@@ -101,37 +101,47 @@ class ToyTransitionModel:
         )
         return lam_us, lam_them
 
+    def head_marginals(
+        self, state: State, action: Action
+    ) -> tuple[tuple[float, float, float], tuple[float, float, float], tuple[float, float, float]]:
+        """Unclipped per-step marginals: (score delta -1/0/+1, man_adv delta -1/0/+1, fatigue)."""
+        p = self.params
+        lam_us, lam_them = self.goal_rates(state, action)
+        p_us = 1 - math.exp(-lam_us)
+        p_them = 1 - math.exp(-lam_them)
+        p_score = (
+            (1 - p_us) * p_them,
+            (1 - p_us) * (1 - p_them) + p_us * p_them,
+            p_us * (1 - p_them),
+        )
+        p_man = (
+            p.red_card_prob_us,
+            1 - p.red_card_prob_us - p.red_card_prob_them,
+            p.red_card_prob_them,
+        )
+        base_fatigue = _fatigue_after_sub(state.fatigue, action.sub)
+        rise = p.fatigue_rise_prob[0 if state.t < N_STEPS // 2 else 1]
+        if base_fatigue is Fatigue.HIGH:
+            p_fatigue = (0.0, 0.0, 1.0)
+        elif base_fatigue is Fatigue.MID:
+            p_fatigue = (0.0, 1 - rise, rise)
+        else:
+            p_fatigue = (1 - rise, rise, 0.0)
+        return p_score, p_man, p_fatigue
+
     def outcomes(self, state: State, action: Action) -> list[tuple[State, float]]:
         if state.is_terminal:
             raise ValueError("no transitions from a terminal state")
         if action.sub is not SubType.NONE and state.subs_left == 0:
             raise ValueError("no substitutions left")
-        p = self.params
-        lam_us, lam_them = self.goal_rates(state, action)
-        p_us = 1 - math.exp(-lam_us)
-        p_them = 1 - math.exp(-lam_them)
-        goals = [
-            (0, (1 - p_us) * (1 - p_them)),
-            (1, p_us * (1 - p_them)),
-            (-1, (1 - p_us) * p_them),
-            (0, p_us * p_them),
-        ]
-
-        base_fatigue = _fatigue_after_sub(state.fatigue, action.sub)
-        rise = p.fatigue_rise_prob[0 if state.t < N_STEPS // 2 else 1]
-        if base_fatigue is Fatigue.HIGH:
-            fatigues = [(base_fatigue, 1.0)]
-        else:
-            fatigues = [(base_fatigue, 1 - rise), (Fatigue(base_fatigue + 1), rise)]
-
-        p_red_none = 1 - p.red_card_prob_us - p.red_card_prob_them
-        reds = [(0, p_red_none), (-1, p.red_card_prob_us), (1, p.red_card_prob_them)]
-
+        p_score, p_man, p_fatigue = self.head_marginals(state, action)
         subs_left = state.subs_left - (action.sub is not SubType.NONE)
         merged: dict[State, float] = defaultdict(float)
-        for d_goal, pg in goals:
-            for fatigue, pf in fatigues:
-                for d_red, pr in reds:
+        for d_goal, pg in zip((-1, 0, 1), p_score, strict=True):
+            for fatigue, pf in zip(Fatigue, p_fatigue, strict=True):
+                if pf == 0.0:
+                    continue
+                for d_red, pr in zip((-1, 0, 1), p_man, strict=True):
                     nxt = State(
                         t=state.t + 1,
                         score_diff=clip_score_diff(state.score_diff + d_goal),

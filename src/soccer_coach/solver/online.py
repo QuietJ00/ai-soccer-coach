@@ -33,7 +33,7 @@ from soccer_coach.sim.history import (
     record_matches,
     to_transitions,
 )
-from soccer_coach.solver.dqn import ACTIONS, TABLE
+from soccer_coach.solver.encoding import ACTIONS
 from soccer_coach.solver.learned_model import (
     HEADS,
     N_IN,
@@ -158,10 +158,6 @@ class OnlineCoach:
         """Best decision per situation as an index tensor (for fast exact evaluation)."""
         return greedy_index(self.q)
 
-    def greedy_policy(self) -> dict[State, Action]:
-        """Best decision in every state."""
-        return {s: self.choices(s)[0].action for s in TABLE.states if not s.is_terminal}
-
     def start_match(self, seed: int) -> None:
         """Same seed -> same exploration draws, so changes in decisions come from learning."""
         self._rng = random.Random(f"coach-{seed}")
@@ -239,16 +235,3 @@ class OnlineCoach:
         if prior_path.exists() and "prior" not in kwargs:
             kwargs["prior"] = np.load(prior_path)
         return cls(scheme, net=net, matches=matches, **kwargs)
-
-
-def probability_table(
-    coach: OnlineCoach, states: Sequence[tuple[str, State]] = REFERENCE_STATES
-) -> dict[str, tuple[Choice, ...]]:
-    return {label: coach.choices(s) for label, s in states}
-
-
-def entropy(choices: Sequence[Choice]) -> float:
-    """How undecided the coach is: log(n) when all choices are equally likely, 0 when sure."""
-    p = np.array([c.probability for c in choices])
-    p = p[p > 0]
-    return float(-(p * np.log(p)).sum())

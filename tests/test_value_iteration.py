@@ -40,30 +40,40 @@ class StanceOnlyModel:
         return list(merged.items())
 
 
-MODEL = StanceOnlyModel()
+MODEL = vi.compile_model(StanceOnlyModel())
 LAST = N_STEPS - 1
+
+
+@pytest.fixture(scope="module")
+def model_league():
+    return solve(MODEL, RewardScheme.LEAGUE)
+
+
+@pytest.fixture(scope="module")
+def model_knockout():
+    return solve(MODEL, RewardScheme.KNOCKOUT)
 
 
 def late(score_diff, subs_left=3):
     return State(LAST, score_diff, subs_left, 0, Fatigue.LOW)
 
 
-def test_terminal_values():
-    values, _ = solve(MODEL, RewardScheme.LEAGUE)
+def test_terminal_values(model_league):
+    values, _ = model_league
     assert values[State(N_STEPS, 1, 0, 0, Fatigue.LOW)] == 3
     assert values[State(N_STEPS, -1, 0, 0, Fatigue.LOW)] == 0
 
 
-def test_protect_lead_and_chase_deficit_late():
-    _, policy = solve(MODEL, RewardScheme.LEAGUE)
+def test_protect_lead_and_chase_deficit_late(model_league):
+    _, policy = model_league
     assert policy[late(1)].stance is Stance.DEFENSIVE
     assert policy[late(-1)].stance is Stance.ATTACKING
 
 
-def test_reward_scheme_changes_the_policy_when_level():
+def test_reward_scheme_changes_the_policy_when_level(model_league, model_knockout):
     # 3-1-0 rewards risk when level; with win 1 / draw 0.5 the gamble is neutral here
-    _, league = solve(MODEL, RewardScheme.LEAGUE)
-    _, knockout = solve(MODEL, RewardScheme.KNOCKOUT)
+    _, league = model_league
+    _, knockout = model_knockout
     assert league[late(0)].stance is Stance.ATTACKING
     assert knockout[late(0)] == Action(Stance.BALANCED, SubType.NONE)
 
@@ -73,8 +83,8 @@ def test_useless_subs_are_never_made():
     assert all(a.sub is SubType.NONE for a in policy.values())
 
 
-def test_optimal_beats_or_ties_any_fixed_policy():
-    values, policy = solve(MODEL, RewardScheme.LEAGUE)
+def test_optimal_beats_or_ties_any_fixed_policy(model_league):
+    values, policy = model_league
     s0 = initial_state()
     for stance in Stance:
         fixed = evaluate_policy(MODEL, lambda s, st=stance: Action(st, SubType.NONE), "league")
@@ -84,6 +94,16 @@ def test_optimal_beats_or_ties_any_fixed_policy():
 
 
 # --- vectorised backend (#60): bit-identical to the plain loop ---------------------------
+
+_OUTCOMES_CACHE: dict[tuple[int, State, Action], list[tuple[State, float]]] = {}
+
+
+def _cached_outcomes(model, s, a):
+    key = (id(model), s, a)
+    outs = _OUTCOMES_CACHE.get(key)
+    if outs is None:
+        outs = _OUTCOMES_CACHE[key] = model.outcomes(s, a)
+    return outs
 
 
 def _reference(model, scheme, sub_cost, policy=None):
@@ -98,21 +118,26 @@ def _reference(model, scheme, sub_cost, policy=None):
             if policy is not None:
                 a = policy(s)
                 values[s] = step_reward(a, sub_cost) + sum(
-                    p * values[n] for n, p in model.outcomes(s, a)
+                    p * values[n] for n, p in _cached_outcomes(model, s, a)
                 )
                 continue
             best_q, best_a = float("-inf"), None
             for a in sorted(legal_actions(s), key=vi.action_preference):
-                q = step_reward(a, sub_cost) + sum(p * values[n] for n, p in model.outcomes(s, a))
+                q = step_reward(a, sub_cost) + sum(
+                    p * values[n] for n, p in _cached_outcomes(model, s, a)
+                )
                 if q > best_q + 1e-12:
                     best_q, best_a = q, a
             values[s], best[s] = best_q, best_a
     return values, best
 
 
+_REF_TOY = vi.compile_model(ToyTransitionModel(random_opponent(random.Random(9)).params()))
+
+
 @pytest.mark.parametrize("scheme", list(RewardScheme))
 def test_vectorised_solve_and_evaluate_are_bit_identical(scheme):
-    for model in (MODEL, ToyTransitionModel(random_opponent(random.Random(9)).params())):
+    for model in (MODEL, _REF_TOY):
         values, policy = solve(model, scheme, 0.02)
         ref_values, ref_policy = _reference(model, scheme, 0.02)
         assert values == ref_values and policy == ref_policy
@@ -146,7 +171,8 @@ def test_toy_models_compile_once_per_parameters():
     assert vi.compile_model(ToyTransitionModel()) is a
     other = ToyTransitionModel(random_opponent(random.Random(1)).params())
     assert vi.compile_model(other) is not a
-    compiled = vi.CompiledModel(MODEL)
+    raw_model = StanceOnlyModel()
+    compiled = vi.CompiledModel(raw_model)
     assert vi.compile_model(compiled) is compiled
 
 

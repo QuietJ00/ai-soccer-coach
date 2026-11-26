@@ -24,8 +24,10 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from soccer_coach.mdp.policy import PolicyLike, policy_fn
 from soccer_coach.mdp.reward import RewardScheme, terminal_reward
 from soccer_coach.mdp.spaces import (
+    MAN_ADV_VALUES,
     MAX_SUBS,
     N_STEPS,
     SCORE_DIFF_MAX,
@@ -43,7 +45,7 @@ from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.mdp.transition import TransitionModel
 from soccer_coach.sim.history import Trajectory, to_transitions
 from soccer_coach.sim.simulate import sample_next
-from soccer_coach.solver.dqn import (
+from soccer_coach.solver.encoding import (
     ACTION_INDEX,
     ACTIONS,
     N_ACTIONS,
@@ -457,52 +459,41 @@ def kickoff_value(q: np.ndarray, policy: np.ndarray | None = None) -> float:
     return float(row.max() if policy is None else row[policy[0, 2, MAX_SUBS, 1, 0]])
 
 
-def toy_probs(model: ToyTransitionModel) -> np.ndarray:
-    """Exact head probabilities of a toy model, (n_states, N_ACTIONS, HEADS, 3), vectorised.
+@functools.cache
+def _toy_key_index() -> tuple[tuple[State, ...], np.ndarray]:
+    """90 representative states for (half, score_diff, man_adv, fatigue) and row lookup."""
+    probes: list[State] = []
+    key_map: dict[tuple[int, int, int, Fatigue], int] = {}
+    for half_t in (0, N_STEPS // 2):
+        for d in range(SCORE_DIFF_MIN, SCORE_DIFF_MAX + 1):
+            for m in MAN_ADV_VALUES:
+                for f in Fatigue:
+                    key_map[(int(half_t >= N_STEPS // 2), d, m, f)] = len(probes)
+                    probes.append(State(half_t, d, MAX_SUBS, m, f))
+    inv = np.array(
+        [
+            key_map[(int(s.t >= N_STEPS // 2), s.score_diff, s.man_adv, s.fatigue)]
+            for s in TABLE.states
+        ],
+        dtype=np.int64,
+    )
+    inv.setflags(write=False)
+    return tuple(probes), inv
 
-    The toy model's goals, red cards and fatigue are independent within a step, so its
-    transitions factor into the same three heads the network predicts. Raw (unclipped)
-    changes; clipping happens in `plan_tensor`, exactly as in `ToyTransitionModel`.
+
+def toy_probs(model: ToyTransitionModel) -> np.ndarray:
+    """Exact head probabilities of a toy model, (n_states, N_ACTIONS, HEADS, 3).
+
+    Delegates directly to `ToyTransitionModel.head_marginals` over the 90 distinct
+    (half, score_diff, man_adv, fatigue) situations so the toy transition math lives in
+    one place. Raw (unclipped) changes; clipping happens in `plan_tensor`.
     """
-    p = model.params
-    states = TABLE.states
-    t = np.array([s.t for s in states])
-    d = np.array([s.score_diff for s in states])
-    m = np.array([s.man_adv for s in states])
-    f = np.array([int(s.fatigue) for s in states])
-    out = np.zeros((len(states), N_ACTIONS, HEADS, 3))
-    rise = np.where(t < N_STEPS // 2, p.fatigue_rise_prob[0], p.fatigue_rise_prob[1])
-    red_us, red_them = p.red_card_prob_us, p.red_card_prob_them
-    out[:, :, 1] = (red_us, 1 - red_us - red_them, red_them)
-    fat_us = np.array([p.fatigue_us[x] for x in Fatigue])
-    fat_them = np.array([p.fatigue_them[x] for x in Fatigue])
-    for k, a in enumerate(ACTIONS):
-        sub = a.sub is not SubType.NONE
-        f_after = np.where(sub & (f > 0), f - 1, f)
-        lam_us = (
-            p.base_rate
-            * p.stance_us[a.stance]
-            * (1 + p.man_adv_us * m)
-            * fat_us[f_after]
-            * p.sub_us[a.sub]
-        )
-        lam_them = (
-            p.base_rate
-            * p.stance_them[a.stance]
-            * np.maximum(0.2, 1 + p.score_effect_them * d)
-            * np.maximum(0.2, 1 - p.man_adv_them * m)
-            * fat_them[f_after]
-            * p.sub_them[a.sub]
-        )
-        pu, pt = 1 - np.exp(-lam_us), 1 - np.exp(-lam_them)
-        out[:, k, 0] = np.stack([(1 - pu) * pt, (1 - pu) * (1 - pt) + pu * pt, pu * (1 - pt)], 1)
-        top = f_after == 2
-        r = np.where(top, 0.0, rise)
-        fat = np.zeros((len(states), 3))
-        fat[np.arange(len(states)), f_after] = 1 - r
-        fat[np.arange(len(states)), np.minimum(f_after + 1, 2)] += r
-        out[:, k, 2] = fat
-    return out
+    probes, inv = _toy_key_index()
+    unique = np.empty((len(probes), N_ACTIONS, HEADS, 3))
+    for i, probe in enumerate(probes):
+        for k, a in enumerate(ACTIONS):
+            unique[i, k] = model.head_marginals(probe, a)
+    return unique[inv]
 
 
 @functools.cache
@@ -515,13 +506,21 @@ def _grid_index() -> np.ndarray:
     return idx
 
 
-def policy_index(policy: Policy) -> np.ndarray:
-    """A Policy dict as an action-index tensor (N_STEPS, *grid), the inverse of the below."""
+def policy_index(policy: PolicyLike) -> np.ndarray:
+    """A Policy dict or callable rule as an action-index tensor (N_STEPS, *grid)."""
     out = np.zeros((N_STEPS, *_GRID), dtype=np.int64)
-    for s, a in policy.items():
-        out[s.t, s.score_diff - SCORE_DIFF_MIN, s.subs_left, s.man_adv + 1, s.fatigue] = (
-            ACTION_INDEX[a]
-        )
+    if isinstance(policy, dict):
+        for s, a in policy.items():
+            out[s.t, s.score_diff - SCORE_DIFF_MIN, s.subs_left, s.man_adv + 1, s.fatigue] = (
+                ACTION_INDEX[a]
+            )
+        return out
+    act = policy_fn(policy)
+    for s in TABLE.states:
+        if not s.is_terminal:
+            out[s.t, s.score_diff - SCORE_DIFF_MIN, s.subs_left, s.man_adv + 1, s.fatigue] = (
+                ACTION_INDEX[act(s)]
+            )
     return out
 
 

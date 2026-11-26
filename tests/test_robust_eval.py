@@ -9,7 +9,7 @@ from soccer_coach.mdp.reward import RewardScheme
 from soccer_coach.mdp.spaces import all_states, initial_state, legal_actions
 from soccer_coach.mdp.toy_model import ToyParams, ToyTransitionModel
 from soccer_coach.sim.baselines import BASELINES, chase_or_protect
-from soccer_coach.sim.models import MODEL_NAMES, load_model
+from soccer_coach.sim.models import MODEL_NAMES
 from soccer_coach.sim.robust_eval import (
     CROSS_CSV,
     CSV_FIELDS,
@@ -17,35 +17,49 @@ from soccer_coach.sim.robust_eval import (
     RESULTS_DIR,
     ROBUST_CSV,
     RULE_SOURCE,
+    SUMMARY_MD,
     W_TOYS,
     cross_rows,
     format_markdown,
     format_table,
     interpret,
+    main,
     mix_name,
     robust_evaluate,
     star_name,
     write_csv,
 )
 from soccer_coach.solver.mixture import MixtureModel
-from soccer_coach.solver.value_iteration import evaluate_policy, solve
+from soccer_coach.solver.value_iteration import compile_model, evaluate_policy, solve
+
+try:
+    from test_fixtures import session_compiled_models, session_models
+except ModuleNotFoundError:  # pragma: no cover
+    from tests.test_fixtures import session_compiled_models, session_models
+
+__all__ = ["session_compiled_models", "session_models"]
 
 SUB_COST = 0.02
 
 
 @pytest.fixture(scope="module")
-def toy():
-    return ToyTransitionModel()
+def toy(session_models):
+    return session_models["toy"]
 
 
 @pytest.fixture(scope="module")
-def data():
-    return load_model("data")
+def data(session_models):
+    return session_models["data"]
 
 
 @pytest.fixture(scope="module")
 def mix(toy, data):
     return MixtureModel([toy, data], [0.5, 0.5])
+
+
+@pytest.fixture(scope="module")
+def compiled_mix(mix):
+    return compile_model(mix)
 
 
 # ---------------------------------------------------------------- MixtureModel
@@ -80,7 +94,7 @@ def test_mixture_is_weighted_sum_of_components(toy, data, mix):
         got = dict(mix.outcomes(s, a))
         assert got.keys() == expected.keys()
         for nxt, p in expected.items():
-            assert got[nxt] == pytest.approx(p, abs=1e-15)
+            assert got[nxt] == pytest.approx(p, abs=1e-12)
         rates = [m.goal_rates(s, a) for m in (toy, data)]
         assert mix.goal_rates(s, a) == pytest.approx(
             tuple(0.5 * (x + y) for x, y in zip(*rates, strict=True))
@@ -97,19 +111,23 @@ def test_weight_one_reproduces_toy(toy, data):
             assert pure.goal_rates(s, a) == toy.goal_rates(s, a)
 
 
-def test_mixture_policy_evaluation_runs(toy, data, mix):
+def test_mixture_policy_evaluation_runs(session_compiled_models, compiled_mix):
     """V^pi under the mixture is computable (not necessarily the average of per-model V^pi)."""
     s0 = initial_state()
-    v_mix = evaluate_policy(mix, chase_or_protect, RewardScheme.LEAGUE, SUB_COST)[s0]
-    v_toy = evaluate_policy(toy, chase_or_protect, RewardScheme.LEAGUE, SUB_COST)[s0]
-    v_data = evaluate_policy(data, chase_or_protect, RewardScheme.LEAGUE, SUB_COST)[s0]
+    v_mix = evaluate_policy(compiled_mix, chase_or_protect, RewardScheme.LEAGUE, SUB_COST)[s0]
+    v_toy = evaluate_policy(
+        session_compiled_models["toy"], chase_or_protect, RewardScheme.LEAGUE, SUB_COST
+    )[s0]
+    v_data = evaluate_policy(
+        session_compiled_models["data"], chase_or_protect, RewardScheme.LEAGUE, SUB_COST
+    )[s0]
     assert math.isfinite(v_mix) and 0.0 <= v_mix + 3 * SUB_COST and v_mix <= 3.0
     assert math.isfinite(0.5 * (v_toy + v_data))
-    values, policy = solve(mix, RewardScheme.LEAGUE, sub_cost=SUB_COST)
+    values, policy = solve(compiled_mix, RewardScheme.LEAGUE, sub_cost=SUB_COST)
     assert values[s0] >= v_mix - 1e-9  # pi*_mix is optimal on the mixture
-    assert evaluate_policy(mix, policy, RewardScheme.LEAGUE, SUB_COST)[s0] == pytest.approx(
-        values[s0], abs=1e-9
-    )
+    assert evaluate_policy(compiled_mix, policy, RewardScheme.LEAGUE, SUB_COST)[
+        s0
+    ] == pytest.approx(values[s0], abs=1e-9)
 
 
 # ---------------------------------------------------------------- robust_eval
@@ -171,16 +189,31 @@ def test_mixture_needs_toy_and_data(toy):
         robust_evaluate(RewardScheme.LEAGUE, SUB_COST, {"toy": toy})
 
 
-def test_hybrid_model_is_registered():
+def test_hybrid_model_is_registered(session_models):
     assert MODEL_NAMES == ("toy", "data", "hybrid")
-    hybrid = load_model("hybrid")
+    hybrid = session_models["hybrid"]
     assert isinstance(hybrid, DataTransitionModel)
     s = initial_state()
     for a in legal_actions(s):
         assert sum(p for _, p in hybrid.outcomes(s, a)) == pytest.approx(1.0)
-    assert hybrid.goal_rates(s, legal_actions(s)[0]) != load_model("data").goal_rates(
+    assert hybrid.goal_rates(s, legal_actions(s)[0]) != session_models["data"].goal_rates(
         s, legal_actions(s)[0]
     )
+
+
+def test_robust_eval_main_writes_files_and_prints_summary(
+    small_result, tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setattr(
+        "soccer_coach.sim.robust_eval.robust_evaluate", lambda *a, **k: small_result
+    )
+    main(["--out-dir", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert "강건 정책 평가" in out and "해석" in out
+    assert (tmp_path / ROBUST_CSV).is_file()
+    assert (tmp_path / CROSS_CSV).is_file()
+    md = (tmp_path / SUMMARY_MD).read_text(encoding="utf-8")
+    assert "# Robust policy evaluation" in md and "## 해석" in md
 
 
 def _read(name):

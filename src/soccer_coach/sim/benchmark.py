@@ -11,31 +11,27 @@ evaluated with vectorised backward induction in a few milliseconds per opponent.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 
 import numpy as np
 
 from soccer_coach.mdp.reward import RewardScheme
-from soccer_coach.mdp.spaces import N_STEPS, SCORE_DIFF_MIN, Action, State
 from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.mdp.transition import TransitionModel
 from soccer_coach.sim.baselines import BASELINES
-from soccer_coach.sim.demo import pad
 from soccer_coach.sim.models import DEFAULT_MODEL, MODEL_KO, MODEL_NAMES, load_model
 from soccer_coach.sim.opponents import held_out_opponents
-from soccer_coach.solver.dqn import ACTION_INDEX, TABLE
-from soccer_coach.solver.learned_model import greedy_index, kickoff_value, plan_tensor, toy_probs
+from soccer_coach.sim.ui import pad
+from soccer_coach.solver.learned_model import (
+    greedy_index,
+    kickoff_value,
+    plan_tensor,
+    policy_index,
+    toy_probs,
+)
 from soccer_coach.solver.value_iteration import solve
 
-
-def policy_index_of(rule: Callable[[State], Action]) -> np.ndarray:
-    """A rule (state -> action) as an action-index tensor (N_STEPS, diff, subs, man, fatigue)."""
-    pol = np.zeros((N_STEPS, 5, 6, 3, 3), dtype=np.int64)
-    for s in TABLE.states:
-        if not s.is_terminal:
-            cell = (s.t, s.score_diff - SCORE_DIFF_MIN, s.subs_left, s.man_adv + 1, s.fatigue)
-            pol[cell] = ACTION_INDEX[rule(s)]
-    return pol
+policy_index_of = policy_index
 
 
 class Benchmark:
@@ -76,7 +72,7 @@ def planned_policy_index(
     if isinstance(model, ToyTransitionModel):  # same backward induction, vectorised
         return greedy_index(plan_tensor(toy_probs(model), scheme, sub_cost))
     _, policy = solve(model, scheme, sub_cost=sub_cost)
-    return policy_index_of(policy.__getitem__)
+    return policy_index(policy)
 
 
 def benchmark_rows(

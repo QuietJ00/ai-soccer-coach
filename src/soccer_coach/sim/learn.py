@@ -34,43 +34,30 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import TextIO
 
-from soccer_coach.mdp.reward import RewardScheme
-from soccer_coach.mdp.spaces import (
-    MAX_SUBS,
-    N_STEPS,
-    STEP_MINUTES,
-    Action,
-    State,
-    SubType,
-    clip_score_diff,
-)
+from soccer_coach.mdp.spaces import STEP_MINUTES, Action, State
 from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.sim.baselines import chase_or_protect
 from soccer_coach.sim.benchmark import Benchmark, policy_index_of
-from soccer_coach.sim.demo import pad, typical_fatigue
-from soccer_coach.sim.live import SIDE_LAYOUT_MIN_WIDTH, parse_score, play
+from soccer_coach.sim.live import SIDE_LAYOUT_MIN_WIDTH, play
 from soccer_coach.sim.models import MODEL_KO, MODEL_NAMES, load_model
 from soccer_coach.sim.opponents import Opponent, random_opponent
 from soccer_coach.sim.pitch import MatchEngine
 from soccer_coach.sim.simulate import simulate_match
+from soccer_coach.sim.ui import (
+    add_match_view_args,
+    outcome_ko,
+    pad,
+    resolve_match_view,
+    reward_unit,
+    short_ko,
+)
 from soccer_coach.solver.online import DEFAULT_DIR, REFERENCE_STATES, OnlineCoach
 
-STANCE_SHORT = {"DEFENSIVE": "수비", "BALANCED": "균형", "ATTACKING": "공격"}
-SUB_SHORT = {
-    SubType.NONE: "",
-    SubType.LIKE_FOR_LIKE: "+교체",
-    SubType.ATTACKING: "+공격수",
-    SubType.DEFENSIVE: "+수비수",
-}
-COL = 15
-
-
-def short(a: Action) -> str:
-    return STANCE_SHORT[a.stance.name] + SUB_SHORT[a.sub]
+short = short_ko
 
 
 def result_text(gf: int, ga: int) -> str:
-    return f"{gf}:{ga} " + ("승" if gf > ga else "무" if gf == ga else "패")
+    return f"{gf}:{ga} {outcome_ko(gf - ga)}"
 
 
 Belief = dict[str, tuple[Action, float, float, float]]  # best action, Q, P(score), P(concede)
@@ -147,23 +134,12 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
         default="toy",
         help="새 코치의 사전지식 (none = 아무것도 모르는 상태에서 시작)",
     )
-    parser.add_argument("--scheme", choices=[s.value for s in RewardScheme], default="league")
-    parser.add_argument("--sub-cost", type=float, default=0.02)
-    parser.add_argument("--minute", type=int, default=0)
-    parser.add_argument("--score", type=parse_score, default=(0, 0))
-    parser.add_argument("--subs", type=int, default=MAX_SUBS)
-    parser.add_argument("--speed", type=float, default=2.0)
     parser.add_argument("--pause", type=float, default=10.0, help="경기 사이 요약을 보여줄 초")
-    parser.add_argument("--no-anim", action="store_true")
-    parser.add_argument("--no-color", action="store_true")
-    parser.add_argument("--layout", choices=["auto", "side", "stack"], default="auto")
+    add_match_view_args(parser, default_speed=2.0)
     args = parser.parse_args(argv)
-    if args.minute % STEP_MINUTES or not 0 <= args.minute < N_STEPS * STEP_MINUTES:
-        parser.error(f"--minute must be a multiple of {STEP_MINUTES} in [0, 85]")
-    if not 0 <= args.subs <= MAX_SUBS:
-        parser.error(f"--subs must be in [0, {MAX_SUBS}]")
+    view = resolve_match_view(parser, args, out, min_side_width=SIDE_LAYOUT_MIN_WIDTH)
 
-    scheme = RewardScheme(args.scheme)
+    scheme = view.scheme
     settings = {"explore": args.explore, "sub_cost": args.sub_cost}
     if args.fresh and args.dir.exists():
         shutil.rmtree(args.dir)
@@ -187,16 +163,7 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     bench = Benchmark(scheme, args.sub_cost)
     refs = (bench.oracle(), bench.value(policy_index_of(chase_or_protect)))
 
-    tty = out.isatty()
-    animate, color = tty and not args.no_anim, tty and not args.no_color
-    layout = args.layout
-    if layout == "auto":
-        wide = shutil.get_terminal_size().columns >= SIDE_LAYOUT_MIN_WIDTH
-        layout = "side" if wide or not tty else "stack"
-    t = args.minute // STEP_MINUTES
-    gf, ga = args.score
-    start = State(t, clip_score_diff(gf - ga), args.subs, 0, typical_fatigue(t))
-    unit = "승점" if scheme is RewardScheme.LEAGUE else "보상"
+    unit = reward_unit(scheme)
     level = bench.value(coach.policy_index())
     rows = [("학습 전" if not coach.matches else f"{len(coach.matches)}경기", "", "", level)]
     opp_rng = random.Random(f"opponents-{args.seed}-{len(coach.matches)}")
@@ -218,21 +185,21 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
             env,
             act,
             seed=match_seed,
-            start=start,
-            goals=(gf, ga),
+            start=view.start,
+            goals=view.goals,
             sub_cost=args.sub_cost,
             advisor=coach.advisor,
         )
         learned = len(coach.matches)
         play(
-            engine.frames() if animate else list(engine.frames()),
+            engine.frames() if view.animate else list(engine.frames()),
             scheme,
             f"학습 코치 · {i + 1}번째 경기 (상대 비공개)",
-            animate=animate,
-            color=color,
-            layout=layout,
+            animate=view.animate,
+            color=view.color,
+            layout=view.layout,
             speed=args.speed,
-            note=f"선택확률 · 기대{unit}, {learned}경기 학습함",
+            note=f"선택확률 · {unit}, {learned}경기 학습함",
             out=out,
         )
         score = (engine.goals_for, engine.goals_against)
@@ -264,7 +231,7 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
         rows.append((f"{i + 1}번째", result_text(*score), attack, new_level))
         level = new_level
         out.flush()
-        if animate and i < args.matches - 1:
+        if view.animate and i < args.matches - 1:
             time.sleep(args.pause)
     out.write("\n" + progress_table(rows))
     out.write(f"코치 저장: {args.dir} (다음에 실행하면 이어서 학습, --fresh로 초기화)\n")

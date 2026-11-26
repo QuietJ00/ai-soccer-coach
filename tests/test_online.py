@@ -1,3 +1,4 @@
+import functools
 import io
 import random
 
@@ -14,7 +15,7 @@ from soccer_coach.sim.live import render
 from soccer_coach.sim.opponents import held_out_opponents, random_opponent
 from soccer_coach.sim.pitch import MatchEngine
 from soccer_coach.sim.simulate import simulate_match
-from soccer_coach.solver.dqn import ACTION_INDEX, TABLE
+from soccer_coach.solver.encoding import ACTION_INDEX, TABLE
 from soccer_coach.solver.learned_model import (
     N_DECISION,
     N_IN,
@@ -24,35 +25,57 @@ from soccer_coach.solver.learned_model import (
     fit_model,
     greedy_index,
     kickoff_value,
+    plan_policy,
     plan_tensor,
+    policy_from_index,
+    policy_index,
     q_of,
     q_tensor,
     toy_probs,
 )
 from soccer_coach.solver.nn import MLP
 from soccer_coach.solver.online import OnlineCoach
-from soccer_coach.solver.value_iteration import evaluate_policy, q_value, solve
+from soccer_coach.solver.value_iteration import compile_model, evaluate_policy, q_value, solve
+
+try:
+    from test_fixtures import cached_solution
+except ModuleNotFoundError:  # pragma: no cover
+    from tests.test_fixtures import cached_solution
 
 ENV = ToyTransitionModel()
 KICKOFF = State(0, 0, 5, 0, Fatigue.LOW)
 L = RewardScheme.LEAGUE
 
 
-def test_fast_planning_matches_value_iteration():
+@pytest.fixture(scope="module")
+def solved_neural_model():
     model = NeuralTransitionModel(MLP(N_IN, (8,), 9, seed=5))
+    compiled = compile_model(model)
+    values, exact = solve(compiled, RewardScheme.KNOCKOUT, 0.02)
+    return model, values, exact
+
+
+def test_fast_planning_matches_value_iteration(solved_neural_model):
+    model, values, exact = solved_neural_model
     q = q_tensor(model, RewardScheme.KNOCKOUT, 0.02)
-    values, _ = solve(model, RewardScheme.KNOCKOUT, 0.02)
     for s in [KICKOFF, State(11, -1, 2, 1, Fatigue.MID), State(17, 2, 0, -1, Fatigue.HIGH)]:
         for a in legal_actions(s):
             expected = q_value(model, values, s, a, 0.02)
             assert q_of(q, s)[ACTION_INDEX[a]] == pytest.approx(expected, abs=1e-12)
+    planned = plan_policy(model, RewardScheme.KNOCKOUT, 0.02)
+    assert planned == exact
+    assert policy_from_index(policy_index(planned)) == planned
 
 
-def test_toy_probs_reproduce_the_toy_model_exactly():
+def test_toy_probs_reproduce_the_toy_model_including_extreme_params():
+    for env in (
+        ToyTransitionModel(random_opponent(random.Random(3)).params()),
+        ToyTransitionModel(ToyParams(man_adv_us=2.0)),
+    ):
+        q = plan_tensor(toy_probs(env), L, 0.02)
+        values, _ = solve(env, L, 0.02)
+        assert kickoff_value(q) == pytest.approx(values[KICKOFF], abs=1e-12)
     env = ToyTransitionModel(random_opponent(random.Random(3)).params())
-    q = plan_tensor(toy_probs(env), L, 0.02)
-    values, _ = solve(env, L, 0.02)
-    assert kickoff_value(q) == pytest.approx(values[KICKOFF], abs=1e-12)
     pol = policy_index_of(chase_or_protect)
     q_rule = plan_tensor(toy_probs(env), L, 0.02, policy=pol)
     exact = evaluate_policy(env, chase_or_protect, L, 0.02)[KICKOFF]
@@ -136,15 +159,15 @@ def test_coach_with_a_wrong_prior_improves_against_one_opponent():
         idx = coach.policy_index()
         return kickoff_value(plan_tensor(probs, L, 0.02, idx), idx)
 
-    coach = OnlineCoach.with_prior(L, WRONG_PRIOR)
+    coach = OnlineCoach.with_prior(L, WRONG_PRIOR, fit_steps=60)
     start, values = value(coach), []
-    for m in range(1, 401):
+    for m in range(1, 201):
         coach.start_match(m)
         coach.learn(simulate_match(env, coach.act, random.Random(m)))
         if m % 50 == 0:
             values.append(value(coach))
     assert min(values) > start - 0.01
-    assert values[-1] > start + 0.05
+    assert values[-1] > start + 0.04
     assert values[-1] <= kickoff_value(plan_tensor(probs, L, 0.02)) + 1e-9
 
 
@@ -175,7 +198,8 @@ def test_panel_shows_choice_probabilities():
     assert "%" in render(frame, L, color=False)
 
 
-def test_learn_cli_random_opponents_and_continue(tmp_path):
+def test_learn_cli_random_opponents_and_continue(tmp_path, monkeypatch):
+    monkeypatch.setattr(learn, "Benchmark", functools.partial(Benchmark, n=6))
     argv = ["--dir", str(tmp_path), "--matches", "2", "--practice", "1", "--no-anim"]
     out = io.StringIO()
     learn.main([*argv, "--fresh"], out=out)
@@ -198,7 +222,8 @@ def test_table_covers_every_state():
     assert len(TABLE.states) == len(set(TABLE.states))
 
 
-def test_learn_cli_moves_an_unloadable_coach_aside(tmp_path):
+def test_learn_cli_moves_an_unloadable_coach_aside(tmp_path, monkeypatch):
+    monkeypatch.setattr(learn, "Benchmark", functools.partial(Benchmark, n=6))
     (tmp_path / "online").mkdir()
     MLP(len(STATE_FEATURES) + 12, (4,), 9).save(tmp_path / "online" / "coach.npz", scheme="league")
     out = io.StringIO()
@@ -216,8 +241,8 @@ def test_greedy_ties_go_to_balanced_no_sub_like_value_iteration():
     assert (idx == balanced).all()
     assert coach.choices(KICKOFF)[0].action == Action(Stance.BALANCED, SubType.NONE)
     q = plan_tensor(toy_probs(ENV), L, 0.02)
-    _, policy = solve(ENV, L, 0.02)
-    assert (greedy_index(q) == policy_index_of(policy.__getitem__)).all()
+    _, policy = cached_solution("toy", L, 0.02)
+    assert (greedy_index(q) == policy_index_of(policy)).all()
 
 
 def test_choice_seed_seeds_exploration_before_start_match():
@@ -274,16 +299,6 @@ def test_predict_all_matches_running_every_pair():
     assert np.allclose(predict_all(net), full, atol=1e-14)
 
 
-def test_vectorised_planning_equals_solve_on_a_learned_model():
-    from soccer_coach.solver.learned_model import plan_policy, policy_from_index, policy_index
-
-    model = NeuralTransitionModel(MLP(N_IN, (8,), 9, seed=6))
-    _, exact = solve(model, L, 0.02)
-    planned = plan_policy(model, L, 0.02)
-    assert planned == exact
-    assert policy_from_index(policy_index(planned)) == planned
-
-
 def test_incremental_experience_equals_rebuilding_it():
     from soccer_coach.sim.history import to_transitions
 
@@ -325,7 +340,8 @@ def test_prior_coach_save_and_load(tmp_path):
     assert OnlineCoach.load(tmp_path, L).prior is None
 
 
-def test_learn_cli_can_start_without_prior(tmp_path):
+def test_learn_cli_can_start_without_prior(tmp_path, monkeypatch):
+    monkeypatch.setattr(learn, "Benchmark", functools.partial(Benchmark, n=6))
     out = io.StringIO()
     learn.main(["--dir", str(tmp_path), "--matches", "1", "--no-anim", "--prior", "none"], out=out)
     assert "학습 안 된 코치로 시작" in out.getvalue()

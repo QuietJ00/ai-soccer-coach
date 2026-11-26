@@ -6,6 +6,7 @@ The data/hybrid models read only the committed ``data/fitted/params*.json`` (num
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Literal, get_args
 
 from soccer_coach.mdp.toy_model import ToyTransitionModel
@@ -33,3 +34,8 @@ def load_model(name: ModelName = DEFAULT_MODEL) -> TransitionModel:
             return DataTransitionModel.load()
         return DataTransitionModel.load(DEFAULT_PARAMS.with_name(HYBRID_PARAMS_FILE))
     raise ValueError(f"unknown model {name!r}; expected one of {MODEL_NAMES}")
+
+
+def load_models(names: Sequence[str] = MODEL_NAMES) -> dict[str, TransitionModel]:
+    """Return fresh TransitionModels keyed by model name."""
+    return {name: load_model(name) for name in names}  # type: ignore[arg-type]

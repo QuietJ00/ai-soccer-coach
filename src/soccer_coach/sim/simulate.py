@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import random
-from collections.abc import Callable
 from dataclasses import dataclass
 
+from soccer_coach.mdp.policy import PolicyLike, policy_fn
 from soccer_coach.mdp.reward import RewardScheme, step_reward, terminal_reward
-from soccer_coach.mdp.spaces import Action, Policy, State, SubType, initial_state
+from soccer_coach.mdp.spaces import Action, State, SubType, initial_state
 from soccer_coach.mdp.transition import TransitionModel
 
-PolicyLike = Policy | Callable[[State], Action]
+__all__ = ["MatchStats", "PolicyLike", "evaluate_mc", "sample_next", "simulate_match"]
 
 
 @dataclass(frozen=True)
@@ -40,7 +40,7 @@ def simulate_match(
     start: State | None = None,
 ) -> list[tuple[State, Action | None]]:
     """Trajectory [(state, action), ..., (final_state, None)]."""
-    act = policy.__getitem__ if isinstance(policy, dict) else policy
+    act = policy_fn(policy)
     s = start or initial_state()
     trajectory: list[tuple[State, Action | None]] = []
     while not s.is_terminal:
