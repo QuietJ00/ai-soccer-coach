@@ -27,7 +27,6 @@ from soccer_coach.mdp.spaces import (
     State,
     SubType,
     Values,
-    clip_score_diff,
     initial_state,
     legal_actions,
 )
@@ -177,6 +176,12 @@ class MatchEngine:
         stamina = STAMINA_START[self.start.fatigue]
         self.us = self._new_team(US, FORMATIONS[Stance.BALANCED], stamina)
         self.them = self._new_team(THEM, OPPONENT_SHAPE, 1.0)
+        # Starting a man down (or up): that team begins without one outfield player.
+        if self.start.man_adv:
+            short = self.us if self.start.man_adv < 0 else self.them
+            short.players.remove(self.rng.choice(short.outfield))
+            shape = FORMATIONS[Stance.BALANCED] if short is self.us else OPPONENT_SHAPE
+            self._assign_slots(short, shape)
         self.stance: Stance | None = None
         self.ball = (COLS // 2, ROWS // 2)
         self.owner: str | None = US
@@ -238,7 +243,12 @@ class MatchEngine:
         return plan
 
     def _goal_events(self, s: State, a: Action, nxt: State) -> tuple[int, int]:
-        """(our goals, their goals) consistent with the sampled next state."""
+        """(our goals, their goals) consistent with the sampled next state.
+
+        The change in the displayed goal difference must equal the change in the MDP's
+        score_diff exactly, not just after clipping: a clipped goal at +2 (e.g. 2:0 -> 3:0)
+        would let the scoreboard drift from the state, so a later 3:2 shows as a draw.
+        """
         d = nxt.score_diff - s.score_diff
         rates = getattr(self.model, "goal_rates", None)
         if rates is not None:
@@ -248,7 +258,7 @@ class MatchEngine:
                 ((gu, gt), (p_us if gu else 1 - p_us) * (p_them if gt else 1 - p_them))
                 for gu in (0, 1)
                 for gt in (0, 1)
-                if clip_score_diff(s.score_diff + gu - gt) == nxt.score_diff
+                if gu - gt == d
             ]
             if combos:
                 events, weights = zip(*combos, strict=True)

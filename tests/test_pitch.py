@@ -97,3 +97,21 @@ def test_parse_score():
     assert parse_score("2-1") == (2, 1)
     with pytest.raises(argparse.ArgumentTypeError):
         parse_score("two-one")
+
+
+@pytest.mark.parametrize("seed", range(200))
+def test_scoreboard_matches_the_state_exactly(seed):
+    """A clipped goal at +2 must not leave the scoreboard ahead of the MDP state (R-01)."""
+    engine, frames = run(seed)
+    for f in frames:
+        if f.decision or f.final:
+            assert f.goals_for - f.goals_against == f.state.score_diff
+
+
+@pytest.mark.parametrize("man_adv", [-1, 1])
+def test_start_with_a_man_advantage_spawns_the_right_players(man_adv):
+    start = State(12, 0, 3, man_adv, Fatigue.MID)
+    _, frames = run(3, start=start)
+    ours = sum(t.side == US for t in frames[0].tokens)
+    assert ours - (len(frames[0].tokens) - ours) == man_adv
+    assert len(frames[0].tokens) == 21

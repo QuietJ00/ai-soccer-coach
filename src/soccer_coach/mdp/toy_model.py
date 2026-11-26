@@ -87,7 +87,7 @@ class ToyTransitionModel:
         lam_us = (
             p.base_rate
             * p.stance_us[action.stance]
-            * (1 + p.man_adv_us * state.man_adv)
+            * max(0.2, 1 + p.man_adv_us * state.man_adv)  # same floor as lam_them
             * p.fatigue_us[fatigue]
             * p.sub_us[action.sub]
         )

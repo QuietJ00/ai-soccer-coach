@@ -109,3 +109,29 @@ def test_live_runs_with_data_model():
     out = io.StringIO()
     live.main(["--model", "data", "--minute", "75", "--score", "1-0"], out=out)
     assert "경기 종료" in out.getvalue()
+
+
+def test_csv_schema_and_line_endings_match_robust_eval(tmp_path, capsys):
+    from soccer_coach.sim import robust_eval
+
+    out = tmp_path / "cross_eval.csv"
+    main(["--out", str(out)])
+    raw = out.read_bytes()
+    assert b"\r\n" not in raw
+    with out.open(encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    assert tuple(rows[0]) == robust_eval.CSV_FIELDS
+    assert {r["solved_on"] for r in rows if not r["policy"].startswith("pi_star_")} == {
+        robust_eval.RULE_SOURCE
+    }
+    committed = robust_eval.RESULTS_DIR / robust_eval.CROSS_CSV
+    with committed.open(encoding="utf-8") as f:
+        assert tuple(next(csv.reader(f))) == robust_eval.CSV_FIELDS
+
+
+def test_policy_diff_covers_every_model_pair(tmp_path, capsys):
+    main(["--out", str(tmp_path / "x.csv")])
+    text = capsys.readouterr().out
+    for i, m1 in enumerate(MODEL_NAMES):
+        for m2 in MODEL_NAMES[i + 1 :]:
+            assert f"π*({m1}) vs π*({m2})" in text
