@@ -74,9 +74,15 @@ def test_backward_snapshots_fill_progressively() -> None:
         plt.close(fig)
 
 
-def test_plot_q_values_highlights_argmax() -> None:
+@pytest.fixture(scope="module")
+def _toy_league_solution():
     model = ToyTransitionModel()
-    values, _ = solve(model, RewardScheme.LEAGUE, sub_cost=0.02)
+    values, policy = solve(model, RewardScheme.LEAGUE, sub_cost=0.02)
+    return model, values, policy
+
+
+def test_plot_q_values_highlights_argmax(_toy_league_solution) -> None:
+    model, values, _ = _toy_league_solution
     states = [
         ("70' 0:1", State(14, -1, 3, 0, Fatigue.HIGH)),
         ("80' 1:0", State(16, 1, 2, 0, Fatigue.HIGH)),
@@ -91,9 +97,8 @@ def test_plot_q_values_highlights_argmax() -> None:
         plt.close(fig)
 
 
-def test_baseline_comparison_exact_and_mc() -> None:
-    model = ToyTransitionModel()
-    values, policy = solve(model, RewardScheme.LEAGUE, sub_cost=0.02)
+def test_baseline_comparison_exact_and_mc(_toy_league_solution) -> None:
+    model, values, policy = _toy_league_solution
     rows = compute_baseline_comparison(
         model, policy, values, RewardScheme.LEAGUE, sub_cost=0.02, n_matches=200, seed=0
     )

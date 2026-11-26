@@ -29,7 +29,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import FancyArrowPatch, FancyBboxPatch, Patch
 
 from soccer_coach.data.transition_model import DEFAULT_PARAMS
-from soccer_coach.viz.data_model import load_params
+from soccer_coach.viz.data_model import extract_bootstrap_ci, load_params
 from soccer_coach.viz.style import configure_style, label, save
 
 
@@ -310,8 +310,9 @@ def plot_causal_graph(title: str = "") -> Figure:
     ax.axis("off")
 
     resolved_title = title or label(
-        "관측 데이터 모델의 인과 그래프 (3강 Bayes Net: 조건부 독립과 교란)",
-        "Causal Graph (DAG) of Observational Confounding (Lec 3 Bayes Net)",
+        "관측 데이터 모델의 인과 그래프 (3강 Bayes Net (1) p.34–43, (2) p.13, 17, 22)",
+        "Causal Graph (DAG) of Observational Confounding "
+        "(Lec 3 Bayes Net (1) p.34-43, (2) p.13, 17, 22)",
     )
     ax.text(
         0.5,
@@ -394,21 +395,6 @@ def plot_causal_graph(title: str = "") -> Figure:
     return fig
 
 
-def _extract_bootstrap_ci(params: Mapping[str, Any]) -> Mapping[str, Any] | None:
-    meta = params.get("metadata")
-    if isinstance(meta, Mapping):
-        boot = meta.get("bootstrap")
-        if isinstance(boot, Mapping) and isinstance(boot.get("coefficient_ci"), Mapping):
-            return boot["coefficient_ci"]
-    boot_top = params.get("bootstrap")
-    if isinstance(boot_top, Mapping) and isinstance(boot_top.get("coefficient_ci"), Mapping):
-        return boot_top["coefficient_ci"]
-    ci_top = params.get("coefficient_ci")
-    if isinstance(ci_top, Mapping):
-        return ci_top
-    return None
-
-
 def _stance_label(name: str) -> str:
     return label(_STANCE_LABELS_KO.get(name, name), _STANCE_LABELS_EN.get(name, name))
 
@@ -439,7 +425,7 @@ def plot_confounding_evidence(
     if n == 0:
         raise ValueError("No stance:* features found in params")
 
-    ci_map = _extract_bootstrap_ci(params)
+    ci_map = extract_bootstrap_ci(params)
     ci_for_rows: list[tuple[int, float, float]] = []
     ci_ag_rows: list[tuple[int, float, float]] = []
     if ci_map is not None:
@@ -612,8 +598,10 @@ def plot_confounding_evidence(
     ax.set_title(
         title
         or label(
-            "교란의 증거: 전술 계수 exp(β) vs 축구 상식 기대 방향 (3강 Bayes Net · 6강 ML)",
-            "Confounding Evidence: Stance exp(β) vs Intuitive Direction (Lec 3 Bayes Net)",
+            "교란의 증거: 전술 계수 exp(β) vs 축구 상식 기대 방향 "
+            "(3강 Bayes Net (2) p.21–22 · 6강 ML p.33)",
+            "Confounding Evidence: Stance exp(β) vs Intuitive Direction "
+            "(Lec 3 Bayes Net (2) p.21-22 · Lec 6 ML p.33)",
         ),
         fontsize=11.6,
         fontweight="bold",

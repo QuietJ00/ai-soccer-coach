@@ -184,3 +184,22 @@ def test_slide9_notes_follow_robust_csv_and_fallback_when_missing(tmp_path: Path
     assert "0.080" in note_custom
     assert "0.75" not in slide9_custom
     assert "0.50" not in slide9_custom
+
+
+def test_slides_accept_cross_eval_expected_points_schema(tmp_path: Path) -> None:
+    """_summarize_cross_eval accepts both `value` and `expected_points` column names."""
+    alt_cross = tmp_path / "cross_eval_alt.csv"
+    alt_cross.write_text(
+        "\n".join(
+            [
+                "policy,kind,solved_on,eval_model,expected_points,optimal_points,regret",
+                "pi_star_data,mdp,data,toy,0.916,1.378,0.462",
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    md = build_interim_slides(cross_eval_csv=alt_cross)
+    slide10 = _split_slides(md)[9]
+    assert "0.916" in slide10
+    assert PENDING_TEXT not in slide10

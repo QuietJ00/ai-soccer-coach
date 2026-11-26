@@ -14,7 +14,7 @@ gracefully to `"결과 대기"` without raising an exception.
 from __future__ import annotations
 
 import argparse
-import csv
+import functools
 import json
 from collections import defaultdict
 from pathlib import Path
@@ -34,7 +34,7 @@ from soccer_coach.sim.baselines import BASELINES
 from soccer_coach.sim.demo import BASELINE_KO, short
 from soccer_coach.solver.value_iteration import evaluate_policy, q_value, solve
 from soccer_coach.viz.report import default_q_states
-from soccer_coach.viz.style import DATA_DIR, REPO_ROOT
+from soccer_coach.viz.style import DATA_DIR, REPO_ROOT, CachedTransitionModel, read_csv_rows
 
 DEFAULT_OUTPUT = REPO_ROOT / "docs" / "presentation" / "interim_slides.md"
 DEFAULT_DATA_DIR = DATA_DIR
@@ -52,8 +52,7 @@ def _read_csv_rows(path: Path) -> list[dict[str, str]] | None:
     """Return CSV rows if the file exists and is non-empty, otherwise None."""
     if not path.is_file():
         return None
-    with path.open("r", newline="", encoding="utf-8") as fh:
-        rows = list(csv.DictReader(fh))
+    rows = read_csv_rows(path)
     return rows if rows else None
 
 
@@ -68,10 +67,11 @@ def _read_json(path: Path) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+@functools.lru_cache(maxsize=8)
 def _compute_toy_metrics(sub_cost: float = 0.02) -> dict[str, Any]:
     """Compute exact Toy MDP values, baseline scores, and example Q-values."""
     params = ToyParams()
-    model = ToyTransitionModel(params)
+    model = CachedTransitionModel(ToyTransitionModel(params))
     s0 = initial_state()
 
     league_v, league_pi = solve(model, RewardScheme.LEAGUE, sub_cost=sub_cost)
@@ -215,7 +215,8 @@ def _summarize_cross_eval(cross_eval_csv: Path) -> dict[tuple[str, str], float] 
     cross_rows = _read_csv_rows(cross_eval_csv)
     if cross_rows is None:
         return None
-    return {(row["policy"], row["eval_model"]): float(row["value"]) for row in cross_rows}
+    val_col = "value" if "value" in cross_rows[0] else "expected_points"
+    return {(row["policy"], row["eval_model"]): float(row[val_col]) for row in cross_rows}
 
 
 def _summarize_data_model(
@@ -260,6 +261,7 @@ def _summarize_data_model(
         "def_for": float(coef_mult.get("stance:DEFENSIVE", {}).get("for", 0.0)),
         "def_for_ci": boot_ci.get("stance:DEFENSIVE", {}).get("for"),
         "def_against": float(coef_mult.get("stance:DEFENSIVE", {}).get("against", 0.0)),
+        "atk_against": float(coef_mult.get("stance:ATTACKING", {}).get("against", 0.0)),
         "data_optimal_val": float(policy_vals["optimal"]) if "optimal" in policy_vals else None,
     }
 
@@ -374,7 +376,7 @@ def build_interim_slides(
     slide_1 = _format_slide(
         number=1,
         title="문제 정의: 축구의 교체·전술은 순차적 의사결정이다",
-        concept="5강 MDP (p.12–13) 순차적 의사결정과 Decision Network",
+        concept="5강 MDP (p.13–14, 29) 순차적 의사결정과 Decision Network",
         figures=[("리그전 최적 정책 히트맵 미리보기", "figures/policy_league.png")],
         bullets=[
             (
@@ -411,7 +413,7 @@ def build_interim_slides(
     slide_2 = _format_slide(
         number=2,
         title="MDP 정식화: 상태 5변수 · 행동 12개 · 5분 전이 · 승점 보상",
-        concept="5강 MDP (p.12–13) Decision Network (State · Action · Transition · Reward)",
+        concept="5강 MDP (p.13–14, 29) Decision Network (State · Action · Transition · Reward)",
         figures=[("AI 축구 코치 MDP 구조도", "figures/mdp_diagram.png")],
         bullets=[
             (
@@ -445,7 +447,7 @@ def build_interim_slides(
     slide_3 = _format_slide(
         number=3,
         title="Toy 전이모델: 전술별 득점·실점 트레이드오프",
-        concept="5강 MDP (p.12–13) Transition Model · 3강 Bayes Net 조건부 독립 분해",
+        concept="5강 MDP (p.29, 36) Transition Model · 3강 Bayes Net (1) p.34–43 조건부 독립 분해",
         figures=[("Toy 전이모델 전술별 득점·실점률 배수", "figures/toy_stance_rates.png")],
         bullets=[
             (
@@ -521,7 +523,7 @@ def build_interim_slides(
         number=5,
         title="최적 정책 히트맵 & Policy Extraction: 보상과 상황별 Q값",
         concept=(
-            "5강 MDP (p.27–32, 72, 76–77) Grid World 최적 정책 · Living Reward · Policy Extraction"
+            "5강 MDP (p.27–32, 76–77) Grid World 최적 정책 · Living Reward · Policy Extraction"
         ),
         figures=[
             ("리그전 vs 토너먼트 최적 정책 비교", "figures/policy_compare.png"),
@@ -661,7 +663,10 @@ def build_interim_slides(
     slide_7 = _format_slide(
         number=7,
         title="학습 코치: Model-Based vs DQN · 온라인 일반화와 과적합",
-        concept=("7강 Deep Learning 신경망 학습 곡선 · 6강 ML (p.33, 58) Held-Out 일반화와 과적합"),
+        concept=(
+            "7강 Deep Learning (p.43–45) 신경망 학습 곡선 · "
+            "6강 ML (p.33, 58) Held-Out 일반화와 과적합"
+        ),
         figures=[
             (
                 "Model-Based vs DQN 학습 곡선 및 최적 정책 일치율",
@@ -711,9 +716,11 @@ def build_interim_slides(
                 f"toy {tll['toy']:.5f}, state_only {tll['state_only']:.5f}{hybrid_part}."
             ),
             (
-                f"관측 교란(Confounding): 수비 전술의 득점률 배수가 "
-                f"×{data_model['def_for']:.2f}{ci_str}로 추정되어 강팀·리드 상황의 "
-                "역습 효과가 섞이며 인과적 전술 효과로 해석할 수 없다."
+                f"관측 교란(Confounding): 수비 전술 득점 배수 ×{data_model['def_for']:.2f}"
+                f"{ci_str}·공격 전술 실점 배수 ×{data_model['atk_against']:.2f}처럼 "
+                "직관과 반대되는 계수가 추정된다. 이는 `전술←실제 점수 차→득점` 및 "
+                "`전술←실제 점수 차←팀 실력→득점` 뒷문 경로와 ±2 클리핑 잔여 교란 때문이므로 "
+                "인과적 전술 효과로 해석할 수 없다."
             ),
         ]
     else:
@@ -733,8 +740,8 @@ def build_interim_slides(
         number=8,
         title="데이터 기반 모델 (StatsBomb): 추정 계수와 관측 교란",
         concept=(
-            "3강 Bayes Net 분해 · 6강 ML (p.33–36) Poisson MLE, "
-            "Laplace Smoothing, Held-Out/Test 평가"
+            "3강 Bayes Net ((1) p.34–43, (2) p.13, 17, 21–22) 분해·교란 · "
+            "6강 ML (p.33–36, 38) Poisson MLE, Laplace Smoothing, Held-Out/Test 평가"
         ),
         figures=[
             ("StatsBomb 데이터 모델 추정 계수 및 95% 신뢰구간", "figures/data_coefficients.png"),
@@ -748,8 +755,10 @@ def build_interim_slides(
                 "희소한 상태 전이에는 Laplace smoothing을 적용했습니다."
             ),
             (
-                "중요한 발견은 수비 전술 시 득점률이 오히려 높게 추정되는 관측 교란입니다. "
-                "이 때문에 데이터 모델의 정책을 맹신하면 위험해집니다."
+                "핵심 발견은 수비 전술 득점 ×1.42·공격 전술 실점 ×0.87 같은 관측 교란입니다. "
+                "관측되지 않은 팀 실력과 ±2 클리핑된 점수 차가 뒷문 경로를 열어 두므로 "
+                "(보조 그림: `causal_graph.png`, `causal_confounding_evidence.png`), "
+                "데이터 모델 정책을 맹신하면 Toy 평가에서 큰 regret(0.462)을 겪습니다."
             ),
         ],
     )
@@ -832,7 +841,9 @@ def build_interim_slides(
     slide_9 = _format_slide(
         number=9,
         title="모델 불확실성과 강건 정책: Max-Min과 Minimax Regret",
-        concept="2강 Game (최악값 기준 Max-Min / Minimax Regret) · 5강 MDP 모델 불확실성",
+        concept=(
+            "2강 Game (p.52 최악값 vs 기대값 · Max-Min / Minimax Regret) · 5강 MDP 모델 불확실성"
+        ),
         figures=[
             (
                 "혼합 가중치 w_toy에 따른 평가 모델별 기대 승점 및 최악값 곡선",
@@ -856,8 +867,8 @@ def build_interim_slides(
         opp_bullet = (
             f"상대별 오차 분석({opp['n_teams']}팀 벤치마크): Oracle 대비 평균 격차는 "
             f"기본 MDP {opp['mean_gap_nominal']:.3f}, 고정 규칙 {opp['mean_gap_fixed']:.3f}, "
-            f"OnlineCoach {opp['mean_gap_online']:.3f}점으로 극단적 역습·밀집수비 "
-            "상대에서 개선 여지가 크다."
+            f"OnlineCoach {opp['mean_gap_online']:.3f}점으로 지면 압박이 강한 "
+            "상대(예: T37·T25)에서 개선 여지가 크다."
         )
     else:
         opp_bullet = f"상대별 오차 분석(40팀 벤치마크): {PENDING_TEXT}."
@@ -865,7 +876,7 @@ def build_interim_slides(
     slide_10 = _format_slide(
         number=10,
         title="한계와 다음 단계: 인과 추정 · 상태 확장 · 실시간 시연",
-        concept="6강 ML (p.33, 58) 모델 오지정 · 오차 분석(Error Analysis)과 확장 방향",
+        concept="6강 ML (p.33, 38, 58) 모델 오지정 · 오차 분석(Error Analysis)과 확장 방향",
         figures=[
             ("정책 × 평가 모델 교차 평가 히트맵", "figures/data_cross_eval.png"),
             ("벤치마크 40팀별 Oracle 대비 기대 승점 격차", "figures/opponent_performance.png"),

@@ -12,7 +12,6 @@ and returning a `matplotlib.figure.Figure`.
 from __future__ import annotations
 
 import argparse
-import csv
 from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -22,7 +21,7 @@ import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patches import Rectangle
 
-from soccer_coach.viz.style import REPO_ROOT, configure_style, label, save
+from soccer_coach.viz.style import REPO_ROOT, configure_style, label, read_csv_rows, save
 
 SIM_RESULTS_DIR = REPO_ROOT / "src" / "soccer_coach" / "sim" / "results"
 DEFAULT_CROSS_EVAL_CSV = SIM_RESULTS_DIR / "cross_eval.csv"
@@ -97,8 +96,7 @@ def _eval_model_label(name: str) -> str:
 def load_eval_rows(path: Path | str) -> list[dict[str, str]]:
     """Read evaluation CSV file as a list of row dictionaries."""
     csv_path = Path(path)
-    with csv_path.open("r", newline="", encoding="utf-8") as fh:
-        rows = list(csv.DictReader(fh))
+    rows = read_csv_rows(csv_path)
     if not rows:
         raise ValueError(f"Empty evaluation CSV: {csv_path}")
     return rows
@@ -527,8 +525,10 @@ def plot_robust_tradeoff(
     ax.set_title(
         title
         or label(
-            "혼합 정책 가중치(w_toy)별 평가 모델 트레이드오프 (2강 Game: 기대값 vs 최악값 기준)",
-            "Mixture Policy Trade-off across Eval Models (Lec 2 Game: Expected vs Worst-Case)",
+            "혼합 정책 가중치(w_toy)별 평가 모델 트레이드오프 "
+            "(2강 Game p.52: 최악값 vs 기대값 · 5강 MDP)",
+            "Mixture Policy Trade-off across Eval Models "
+            "(Lec 2 Game p.52: Worst-Case vs Expected · Lec 5 MDP)",
         ),
         fontsize=11.0,
         fontweight="bold",
@@ -638,8 +638,8 @@ def plot_regret_bars(
     ax.set_title(
         title
         or label(
-            "정책별 최대 Regret 비교 (2강 Game: 최악값·Minimax Regret · 5강 MDP 모델 불확실성)",
-            "Maximum Regret by Policy (Lec 2 Game: Minimax Regret · Lec 5 MDP Uncertainty)",
+            "정책별 최대 Regret 비교 (2강 Game p.52: 최악값·Minimax Regret · 5강 MDP)",
+            "Maximum Regret by Policy (Lec 2 Game p.52: Minimax Regret · Lec 5 MDP)",
         ),
         fontsize=11.0,
         fontweight="bold",

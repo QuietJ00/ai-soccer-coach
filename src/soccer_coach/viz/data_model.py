@@ -101,7 +101,8 @@ def _model_label(name: str) -> str:
     return label(MODEL_LABELS_KO.get(name, name), MODEL_LABELS_EN.get(name, name))
 
 
-def _extract_bootstrap_ci(params: Mapping[str, Any]) -> Mapping[str, Any] | None:
+def extract_bootstrap_ci(params: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    """Extract bootstrap coefficient CI mapping from a fitted params dictionary."""
     meta = params.get("metadata")
     if isinstance(meta, Mapping):
         boot = meta.get("bootstrap")
@@ -114,6 +115,9 @@ def _extract_bootstrap_ci(params: Mapping[str, Any]) -> Mapping[str, Any] | None
     if isinstance(ci_top, Mapping):
         return ci_top
     return None
+
+
+_extract_bootstrap_ci = extract_bootstrap_ci
 
 
 def plot_coefficients(
@@ -244,8 +248,10 @@ def plot_coefficients(
     ax.set_title(
         title
         or label(
-            f"StatsBomb 데이터 모델 추정 계수 exp(β){ci_tag_ko} (6강 ML: Poisson MLE / L2 MAP)",
-            f"StatsBomb Data Model Coefficients exp(β){ci_tag_en} (Lec 6 ML: Poisson MLE / L2 MAP)",
+            f"StatsBomb 데이터 모델 추정 계수 exp(β){ci_tag_ko} "
+            "(6강 ML p.34–36: Poisson MLE / MAP)",
+            f"StatsBomb Data Model Coefficients exp(β){ci_tag_en} "
+            "(Lec 6 ML p.34-36: Poisson MLE / MAP)",
         ),
         fontsize=11.5,
         fontweight="bold",
@@ -385,11 +391,22 @@ def plot_model_fit(
         ),
         fontsize=9.6,
     )
+    test_matches: int | None = None
+    if isinstance(table, Mapping):
+        meta = table.get("metadata")
+        if isinstance(meta, Mapping):
+            sizes = meta.get("sizes")
+            if isinstance(sizes, Mapping) and isinstance(sizes.get("test"), Mapping):
+                raw_n = sizes["test"].get("matches")
+                if raw_n is not None:
+                    test_matches = int(raw_n)
+    split_tag_ko = f"테스트셋({test_matches}경기)" if test_matches is not None else "테스트셋"
+    split_tag_en = f"Test-Set ({test_matches} Matches)" if test_matches is not None else "Test-Set"
     ax.set_title(
         title
         or label(
-            "테스트셋(35경기) 득점 로그우도 비교 (6강 ML p.33: Held-Out / Test 평가)",
-            "Test-Set (35 Matches) Goal Log-Likelihood Comparison (Lec 6 ML p.33)",
+            f"{split_tag_ko} 득점 로그우도 비교 (6강 ML p.33, 38: Held-Out / Test · Baseline 평가)",
+            f"{split_tag_en} Goal Log-Likelihood Comparison (Lec 6 ML p.33, 38)",
         ),
         fontsize=11.4,
         fontweight="bold",
@@ -401,10 +418,6 @@ def plot_model_fit(
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
 
-    note = label(
-        "데이터 모델(-0.47876)과 상수 모델(-0.47806)의 차이는 -0.00071로 예측력이 거의 비슷하다.",
-        "Data model (-0.47876) is nearly tied with constant (-0.47806); diff = -0.00071.",
-    )
     if "data" in scores and "constant" in scores:
         d_ll = scores["data"]
         c_ll = scores["constant"]
@@ -414,6 +427,12 @@ def plot_model_fit(
             f"{diff:+.5f}로 예측력이 거의 비슷하다.",
             f"Data ({d_ll:.5f}) vs constant ({c_ll:.5f}): "
             f"diff = {diff:+.5f} (near-tied predictive fit).",
+        )
+    else:
+        best_m = max(ordered, key=lambda m: scores[m])
+        note = label(
+            f"최고 테스트 로그우도: {best_m} ({scores[best_m]:.5f})",
+            f"Highest test log-likelihood: {best_m} ({scores[best_m]:.5f})",
         )
     fig.text(0.5, 0.01, note, ha="center", va="bottom", fontsize=8.5, color="#4A5568")
     fig.tight_layout(rect=(0.0, 0.06, 1.0, 1.0))
@@ -452,9 +471,9 @@ def plot_data_vs_toy_policy(
         title=title
         or label(
             f"Toy vs StatsBomb 데이터 모델 최적 정책 비교 (리그, sub_cost={sub_cost}) "
-            "— 5강 MDP / 6강 MLE",
+            "— 5강 MDP p.31–32 / 6강 MLE p.35",
             f"Toy vs StatsBomb Data Model Policy (League, sub_cost={sub_cost}) "
-            "— Lec 5 MDP / Lec 6 MLE",
+            "— Lec 5 MDP p.31-32 / Lec 6 MLE p.35",
         ),
     )
 
