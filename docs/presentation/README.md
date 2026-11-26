@@ -27,7 +27,7 @@
 | `figures/data_model_fit.png` | 테스트셋(35경기) 평균 득점 로그우도 비교 (`constant` / `toy` / `data` / `state_only`) | 6. ML (p.33) Held-Out / Test 평가 | 데이터 모델(-0.47876)은 상수 모델(-0.47806)과 거의 동률(Δ=-0.00071)로 예측력 개선이 미미하다. |
 | `figures/data_cross_eval.png` | 정책(푼 모델·사람 규칙) × 평가 모델(`toy`/`data`/`hybrid`) 기대 승점 히트맵 (열 최고값 ★ 강조) | 5. MDP (p.31–32, p.74–75) Fixed Policy Evaluation · 6. ML (p.33) 모델 오지정 | 교란된 데이터 모델 정책(`π*_data`)은 Toy 모델에서 0.916점으로 급락해 모델 오지정의 위험을 보여준다. |
 | `figures/robust_tradeoff.png` | 혼합 가중치 `w_toy`(0–1)에 따른 평가 모델별 기대 승점 곡선, 최악값 곡선, 최고 사람 규칙 기준선, max-min 최적 `w*` | 2. Game 기대값 vs 최악값 기준 · 5. MDP 모델 불확실성 | `w_toy=0.75` 혼합 정책은 최악값 1.356점으로 모든 모델에서 최고 사람 규칙(최악값 1.259)을 상회한다. |
-| `figures/robust_regret.png` | 정책별 최대 Regret (`max_m [V*_m − V^π_m]`) 비교 막대 | 2. Game Minimax Regret · 5. MDP 모델 불확실성 | `w_toy=0.50` 혼합 정책의 최대 regret(0.209)은 단일 모델 정책(0.450–0.462)의 절반 이하로 손실 상한을 줄인다. |
+| `figures/robust_regret.png` | 정책별 최대 Regret (`max_m [V*_m − V^π_m]`) 비교 막대 | 2. Game Minimax Regret · 5. MDP 모델 불확실성 | `w_toy=0.50` 혼합 정책의 최대 regret(0.209)은 Toy·Data 단일 모델 정책(0.450–0.462) 대비 절반 이하이며, Hybrid 정책(0.306)보다도 낮다. |
 
 ---
 

@@ -360,12 +360,23 @@ def plot_cross_eval(
     cbar = fig.colorbar(im, ax=ax, shrink=0.88)
     cbar.set_label(label("기대 승점 V^π(s0)", "Expected Points V^π(s0)"), fontsize=9.5)
 
-    note = label(
-        "★ 금색 테두리 = 각 평가 모델(열) 최고 기대 승점 | "
-        "Data 모델 정책(π*_data)은 Toy 모델 평가 시 0.916점으로 급락",
-        "★ Gold border = best expected points per column | "
-        "π*_data drops to 0.916 when evaluated on Toy model",
-    )
+    if finite.size:
+        min_flat = int(np.nanargmin(grid))
+        min_i, min_j = divmod(min_flat, len(eval_models))
+        min_val = float(grid[min_i, min_j])
+        min_policy = _policy_label(policies[min_i])
+        min_eval = _eval_model_label(eval_models[min_j])
+        note = label(
+            f"★ 금색 테두리 = 각 평가 모델(열) 최고 기대 승점 | "
+            f"최저: {min_policy} ({min_eval} 평가, {min_val:.3f})",
+            f"★ Gold border = best expected points per column | "
+            f"Lowest: {min_policy} on {min_eval} ({min_val:.3f})",
+        )
+    else:
+        note = label(
+            "★ 금색 테두리 = 각 평가 모델(열) 최고 기대 승점",
+            "★ Gold border = best expected points per column",
+        )
     fig.text(0.5, 0.01, note, ha="center", va="bottom", fontsize=8.3, color="#4A5568")
     fig.tight_layout(rect=(0.0, 0.04, 1.0, 1.0))
     return fig
@@ -528,12 +539,28 @@ def plot_robust_tradeoff(
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
 
-    note = label(
-        "단일 모델 극단(w=0, w=1)은 상대 모델에서 성능이 급락하지만, "
-        "중간 혼합(w=0.75)은 모든 모델에서 사람 규칙을 상회한다.",
-        "Single-model extremes (w=0, w=1) degrade under mismatch; "
-        "mixture (w=0.75) beats human rules on every model.",
-    )
+    if rule_info is not None:
+        _, rule_worst = rule_info
+        delta = best_worst - rule_worst
+        if delta > 0:
+            note = label(
+                f"★ max-min 최적 w_toy={best_w:.2f} (최악값 {best_worst:.3f}) — "
+                f"최고 사람 규칙 최악값({rule_worst:.3f})보다 +{delta:.3f}점 우위",
+                f"★ Max-min best w_toy={best_w:.2f} (worst {best_worst:.3f}) — "
+                f"+{delta:.3f} above best human rule worst-case ({rule_worst:.3f})",
+            )
+        else:
+            note = label(
+                f"★ max-min 최적 w_toy={best_w:.2f} (최악값 {best_worst:.3f}) | "
+                f"최고 사람 규칙 최악값 {rule_worst:.3f}",
+                f"★ Max-min best w_toy={best_w:.2f} (worst {best_worst:.3f}) | "
+                f"Best human rule worst-case {rule_worst:.3f}",
+            )
+    else:
+        note = label(
+            f"★ max-min 최적 w_toy={best_w:.2f} (평가 모델 최악값 {best_worst:.3f})",
+            f"★ Max-min best w_toy={best_w:.2f} (worst-case across eval models {best_worst:.3f})",
+        )
     fig.text(0.5, 0.01, note, ha="center", va="bottom", fontsize=8.3, color="#4A5568")
     fig.tight_layout(rect=(0.0, 0.04, 1.0, 1.0))
     return fig
