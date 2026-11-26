@@ -25,7 +25,9 @@
 | `figures/data_vs_toy_policy.png` | StatsBomb 데이터 모델 vs Toy 모델 최적 정책 히트맵 나란히 (리그, `sub_cost=0.02`) | 5. MDP (p.31–32) 모델 변화와 정책 변화 / 3. Bayes Net | 전이모델이 바뀌면 최적 정책이 크게 달라지며, 교란된 수비 계수 때문에 데이터 모델은 수비 전술을 과도하게 선택한다. |
 | `figures/data_coefficients.png` | StatsBomb 데이터 모델의 득점·실점 `exp(β)` 배수 막대 + 95% match bootstrap CI | 3. Bayes Net / 6. ML (p.34–36) Poisson MLE, L2 MAP | 관측 데이터 교란(예: 수비 전술 시 득점률 상승)과 넓은 CI로 인해 계수를 인과적 전술 효과로 해석할 수 없다. |
 | `figures/data_model_fit.png` | 테스트셋(35경기) 평균 득점 로그우도 비교 (`constant` / `toy` / `data` / `state_only`) | 6. ML (p.33) Held-Out / Test 평가 | 데이터 모델(-0.47876)은 상수 모델(-0.47806)과 거의 동률(Δ=-0.00071)로 예측력 개선이 미미하다. |
-| `figures/data_cross_eval.png` *(선택)* | 정책을 푼 모델 × 평가 모델 기대 승점 히트맵 (`data/cross_eval.csv` 존재 시 생성) | 5. MDP 모델 민감도 / 교차 평가 | 한 모델에서 최적화한 정책을 다른 모델에서 평가할 때 발생하는 기대 승점 차이를 비교한다. |
+| `figures/data_cross_eval.png` | 정책(푼 모델·사람 규칙) × 평가 모델(`toy`/`data`/`hybrid`) 기대 승점 히트맵 (열 최고값 ★ 강조) | 5. MDP (p.31–32, p.74–75) Fixed Policy Evaluation · 6. ML (p.33) 모델 오지정 | 교란된 데이터 모델 정책(`π*_data`)은 Toy 모델에서 0.916점으로 급락해 모델 오지정의 위험을 보여준다. |
+| `figures/robust_tradeoff.png` | 혼합 가중치 `w_toy`(0–1)에 따른 평가 모델별 기대 승점 곡선, 최악값 곡선, 최고 사람 규칙 기준선, max-min 최적 `w*` | 2. Game 기대값 vs 최악값 기준 · 5. MDP 모델 불확실성 | `w_toy=0.75` 혼합 정책은 최악값 1.356점으로 모든 모델에서 최고 사람 규칙(최악값 1.259)을 상회한다. |
+| `figures/robust_regret.png` | 정책별 최대 Regret (`max_m [V*_m − V^π_m]`) 비교 막대 | 2. Game Minimax Regret · 5. MDP 모델 불확실성 | `w_toy=0.50` 혼합 정책의 최대 regret(0.209)은 단일 모델 정책(0.450–0.462)의 절반 이하로 손실 상한을 줄인다. |
 
 ---
 
@@ -38,8 +40,8 @@
 5. **최적 정책 히트맵 & Policy Extraction**: LEAGUE vs KNOCKOUT 비교 + 70분/80분 Q값 (`policy_compare.png`, `q_values_examples.png`, `sub_cost_sensitivity.png`)
 6. **베이스라인 비교**: MDP 최적 vs 사람 규칙 3개 (`baseline_comparison.png`)
 7. **학습 코치 (딥러닝 & 온라인 학습)**: Model-Based vs DQN, 랜덤 상대 일반화, 과적합, Softmax 확률·선택 수렴, 40팀 상대별 분석 (`learning_model_vs_dqn.png`, `online_learning_curve.png`, `overfitting_curve.png`, `belief_probs_evolution.png`, `choice_probs_evolution.png`, `opponent_performance.png`)
-8. **데이터 기반 모델 (StatsBomb)**: 230경기(161/34/35 분할) Poisson MLE·Laplace smoothing 추정 계수, 테스트 로그우도 비교, Toy 대비 정책 변화 및 교란 한계 (`data_coefficients.png`, `data_model_fit.png`, `data_vs_toy_policy.png`)
-9. **한계와 확장**: 상태 공간 추상화(score_diff 클리핑), 선수 개인 능력치/포지션 확장, 실시간 경기장 데모(`sim.live`) 시연
+8. **데이터 기반 모델 (StatsBomb) & 교차 평가**: 230경기(161/34/35 분할) Poisson MLE·Laplace smoothing 추정 계수, 테스트 로그우도 비교, Toy 대비 정책 변화, 교란된 모델 정책의 교차평가 하락 (`data_coefficients.png`, `data_model_fit.png`, `data_vs_toy_policy.png`, `data_cross_eval.png`)
+9. **모델 불확실성·강건한 정책과 한계/확장**: 혼합 정책(`w_toy`)의 max-min 최악값 트레이드오프(`w=0.75`)와 minimax regret 절충(`w=0.50`), 상태 공간 추상화(score_diff 클리핑), 선수 개인 능력치/포지션 확장, 실시간 경기장 데모(`sim.live`) 시연 (`robust_tradeoff.png`, `robust_regret.png`)
 
 ---
 
@@ -52,8 +54,11 @@
 # 이슈 #8: 중간보고 그림 전체 (~8초)
 .venv/bin/python -m soccer_coach.viz.report --interim
 
-# 이슈 #38: 데이터 모델 그림 3종 + 선택 교차평가 (~2초)
+# 이슈 #38: 데이터 모델 그림 4종 (~2초)
 .venv/bin/python -m soccer_coach.viz.data_model
+
+# 이슈 #45: 모델 불확실성·강건성 그림 3종 (~1초)
+.venv/bin/python -m soccer_coach.viz.robustness
 
 # 3단계: 학습 곡선 CSV에서 그림만 빠르게 재생성 (~2초)
 .venv/bin/python -m soccer_coach.viz.learning
