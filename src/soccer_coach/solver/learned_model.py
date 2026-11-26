@@ -125,11 +125,14 @@ def softmax_heads(logits: np.ndarray) -> np.ndarray:
 class NeuralTransitionModel:
     """Implements `soccer_coach.mdp.transition.TransitionModel` with a learned network."""
 
-    def __init__(self, net: MLP) -> None:
+    def __init__(self, net: MLP, prior: np.ndarray | None = None) -> None:
+        """`prior` (log head probabilities, see `prior_logits`): the network then only
+        learns a correction to it, logits = log prior + net(x)."""
         if net.W[0].shape[0] != N_IN:
             raise ValueError("saved model uses an older input layout: train it again")
         self.net = net
-        self._probs = predict_all(net)
+        self.prior = prior
+        self._probs = predict_all(net, prior)
 
     def head_probabilities(self, state: State, action: Action) -> np.ndarray:
         return self._probs[TABLE.index[state], ACTION_INDEX[action]]
@@ -166,11 +169,18 @@ def fit_model(
     lr_end: float = 1e-4,
     seed: int = 0,
     net: MLP | None = None,
+    prior: np.ndarray | None = None,
+    prior_strength: float = 0.0,
 ) -> tuple[NeuralTransitionModel, float]:
     """Fit the network by cross-entropy on (s, a) -> s'. Returns the model and final loss.
 
     The learning rate decays to `lr_end`: the planner reacts to probability errors of a
     few tenths of a percent, so the last weights must not jitter.
+
+    With `prior` the network learns a correction on top of the prior's log-probabilities
+    (`NeuralTransitionModel(net, prior)`), and an L2 penalty `prior_strength / len(data)`
+    pulls that correction towards zero: like a Bayesian prior worth `prior_strength`
+    examples, it dominates while there are few matches and fades as experience grows.
     """
     if len(transitions) == 0:
         raise ValueError("fit_model needs at least one transition")
@@ -179,21 +189,87 @@ def fit_model(
     a_idx = np.array([ACTION_INDEX[a] for _, a, _, _ in transitions])
     y = np.array([labels(s, s2) for s, _, _, s2 in transitions])
     x = encode_pairs(s_idx, a_idx)
-    net = net or MLP(N_IN, hidden, HEADS * 3, seed)
+    offset = None if prior is None else prior[s_idx, a_idx]
+    net = net or (
+        correction_net(hidden, seed) if prior is not None else MLP(N_IN, hidden, HEADS * 3, seed)
+    )
+    decay = prior_strength / len(transitions)
     opt = Adam(net, lr)
     losses = []
     for step in range(steps):
         opt.lr = lr * (lr_end / lr) ** (step / max(1, steps - 1))  # exponential decay
         k = rng.integers(0, len(x), batch)
         logits, acts = net.forward(x[k])
+        if offset is not None:
+            logits = logits + offset[k]
         p = softmax_heads(logits)
         target = np.zeros_like(p)
         for h in range(HEADS):
             target[np.arange(batch), h, y[k, h]] = 1.0
         losses.append(-np.mean(np.sum(np.log(p + 1e-12) * target, axis=(1, 2))))
         d_out = ((p - target) / batch).reshape(batch, HEADS * 3)
-        opt.step(net, *net.backward(acts, d_out))
-    return NeuralTransitionModel(net), float(np.mean(losses[-200:]))
+        g_w, g_b = net.backward(acts, d_out)
+        if decay:
+            g_w = [g + decay * w for g, w in zip(g_w, net.W, strict=True)]
+        opt.step(net, g_w, g_b)
+    return NeuralTransitionModel(net, prior), float(np.mean(losses[-200:]))
+
+
+def correction_net(hidden: Sequence[int] = (32,), seed: int = 0) -> MLP:
+    """A network whose output is exactly 0: on top of a prior it starts as the prior."""
+    net = MLP(N_IN, hidden, HEADS * 3, seed)
+    net.W[-1][:] = 0.0
+    net.b[-1][:] = 0.0
+    return net
+
+
+def prior_logits(model: TransitionModel) -> np.ndarray:
+    """A transition model as prior knowledge: log head probabilities per (state, action),
+    shape (n_states, N_ACTIONS, HEADS * 3), in the learned model's label convention
+    (clipped score / man-advantage changes, see `labels`)."""
+    probs = toy_probs(model) if isinstance(model, ToyTransitionModel) else _head_probs(model)
+    probs = _clip_changes(probs)
+    return np.log(np.clip(probs, 1e-9, 1.0)).reshape(len(TABLE.states), N_ACTIONS, HEADS * 3)
+
+
+def _clip_changes(probs: np.ndarray) -> np.ndarray:
+    """At the edge of the score / man-advantage range a further change is not observed
+    (the state is clipped): move that probability mass to "no change", like `labels`."""
+    out = probs.copy()
+    for head, attr, lo, hi in (
+        (0, "score_diff", SCORE_DIFF_MIN, SCORE_DIFF_MAX),
+        (1, "man_adv", -1, 1),
+    ):
+        values = np.array([getattr(st, attr) for st in TABLE.states])
+        for edge, cls in ((hi, 2), (lo, 0)):
+            rows = values == edge
+            out[rows, :, head, 1] += out[rows, :, head, cls]
+            out[rows, :, head, cls] = 0.0
+    return out
+
+
+def _head_probs(model: TransitionModel) -> np.ndarray:
+    """Head marginals of any TransitionModel from its outcomes(), (n_states, A, HEADS, 3).
+
+    Illegal (state, action) pairs (a substitution with none left) and terminal states get
+    the probabilities of the same situation with substitutions left: the network does not
+    see subs_left either."""
+    out = np.full((len(TABLE.states), N_ACTIONS, HEADS, 3), 1 / 3)
+    done: dict[tuple, np.ndarray] = {}
+    for i, st in enumerate(TABLE.states):
+        key = (st.t, st.score_diff, st.man_adv, st.fatigue)
+        if st.is_terminal:
+            continue
+        if key not in done:
+            probe = State(st.t, st.score_diff, MAX_SUBS, st.man_adv, st.fatigue)
+            rows = np.zeros((N_ACTIONS, HEADS, 3))
+            for k, a in enumerate(ACTIONS):
+                for nxt, p in model.outcomes(probe, a):
+                    for h, c in enumerate(labels(probe, nxt)):
+                        rows[k, h, c] += p
+            done[key] = rows
+        out[i] = done[key]
+    return out
 
 
 def play_matches(

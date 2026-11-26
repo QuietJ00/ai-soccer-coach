@@ -26,6 +26,7 @@ import numpy as np
 
 from soccer_coach.mdp.reward import RewardScheme
 from soccer_coach.mdp.spaces import Action, Fatigue, State
+from soccer_coach.mdp.transition import TransitionModel
 from soccer_coach.sim.history import (
     Trajectory,
     load_matches,
@@ -38,8 +39,10 @@ from soccer_coach.solver.learned_model import (
     N_IN,
     STATE_FEATURES,
     NeuralTransitionModel,
+    correction_net,
     fit_model,
     greedy_index,
+    prior_logits,
     q_of,
     q_tensor,
 )
@@ -47,6 +50,7 @@ from soccer_coach.solver.nn import MLP
 from soccer_coach.solver.value_iteration import action_preference
 
 DEFAULT_DIR = Path("runs/online")
+DEFAULT_PRIOR_STRENGTH = 20.0  # tuned in #61, see with_prior()
 
 # Fixed situations whose choice probabilities are compared from match to match.
 REFERENCE_STATES: tuple[tuple[str, State], ...] = (
@@ -83,11 +87,23 @@ class OnlineCoach:
     explore_halflife: float = 50.0  # matches until the extra exploration halves
     fit_steps: int = 150
     lr: float = 3e-3
-    net: MLP = field(default_factory=untrained_net)
+    net: MLP | None = None  # default: untrained_net(), or correction_net() with a prior
     matches: list[Trajectory] = field(default_factory=list)
     choice_seed: int = 0  # seeds exploration until start_match() reseeds it per match
+    # prior knowledge (`learned_model.prior_logits`): the network learns only a correction
+    # to it, pulled towards zero with a weight worth `prior_strength` examples
+    prior: np.ndarray | None = None
+    prior_strength: float = 0.0
+
+    @classmethod
+    def with_prior(cls, scheme: RewardScheme, model: TransitionModel, **kwargs) -> OnlineCoach:
+        """A coach that starts from what `model` predicts and corrects it from experience."""
+        kwargs.setdefault("prior_strength", DEFAULT_PRIOR_STRENGTH)
+        return cls(scheme, prior=prior_logits(model), **kwargs)
 
     def __post_init__(self) -> None:
+        if self.net is None:
+            self.net = untrained_net() if self.prior is None else correction_net()
         self._rng = random.Random(self.choice_seed)
         # experience as model-learning examples, extended match by match in learn()
         self._data = to_transitions(self.matches, self.scheme, self.sub_cost)
@@ -95,7 +111,7 @@ class OnlineCoach:
 
     # ---------------------------------------------------------------- decide
     def replan(self) -> None:
-        self.model = NeuralTransitionModel(self.net)
+        self.model = NeuralTransitionModel(self.net, self.prior)
         self.q = q_tensor(self.model, self.scheme, self.sub_cost)
 
     @property
@@ -178,6 +194,8 @@ class OnlineCoach:
             lr_end=self.lr / 10,
             seed=len(self.matches),
             net=self.net,
+            prior=self.prior,
+            prior_strength=self.prior_strength,
         )
         self.net = model.net
         self.replan()
@@ -191,8 +209,17 @@ class OnlineCoach:
         path = directory / "matches.jsonl"
         path.unlink(missing_ok=True)
         record_matches(path, self.matches, coach="online")
-        meta = {"explore": self.explore, "sub_cost": self.sub_cost}
+        meta = {
+            "explore": self.explore,
+            "sub_cost": self.sub_cost,
+            "prior_strength": self.prior_strength,
+        }
         (directory / "settings.json").write_text(json.dumps(meta), encoding="utf-8")
+        prior_path = directory / "prior.npy"
+        if self.prior is None:
+            prior_path.unlink(missing_ok=True)
+        else:
+            np.save(prior_path, self.prior)
 
     @classmethod
     def load(cls, directory: str | Path, scheme: RewardScheme, **kwargs) -> OnlineCoach:
@@ -206,7 +233,11 @@ class OnlineCoach:
         settings_path = directory / "settings.json"
         if settings_path.exists():
             saved = json.loads(settings_path.read_text(encoding="utf-8"))
-            kwargs = {k: saved[k] for k in ("explore", "sub_cost") if k in saved} | kwargs
+            keys = ("explore", "sub_cost", "prior_strength")
+            kwargs = {k: saved[k] for k in keys if k in saved} | kwargs
+        prior_path = directory / "prior.npy"
+        if prior_path.exists() and "prior" not in kwargs:
+            kwargs["prior"] = np.load(prior_path)
         return cls(scheme, net=net, matches=matches, **kwargs)
 
 

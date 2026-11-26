@@ -6,9 +6,9 @@ import pytest
 
 from soccer_coach.mdp.reward import RewardScheme
 from soccer_coach.mdp.spaces import Action, Fatigue, Stance, State, SubType, legal_actions
-from soccer_coach.mdp.toy_model import ToyTransitionModel
+from soccer_coach.mdp.toy_model import ToyParams, ToyTransitionModel
 from soccer_coach.sim import learn
-from soccer_coach.sim.baselines import chase_or_protect
+from soccer_coach.sim.baselines import chase_or_protect, never_change
 from soccer_coach.sim.benchmark import Benchmark, policy_index_of
 from soccer_coach.sim.live import render
 from soccer_coach.sim.opponents import held_out_opponents, random_opponent
@@ -113,16 +113,47 @@ def test_same_seed_same_decisions_until_the_coach_learns():
     assert coach.outcome_probs(KICKOFF, Action(Stance.ATTACKING, SubType.NONE)) != before
 
 
-def test_coach_improves_against_unseen_opponents():
-    bench = Benchmark(L, 0.02, n=10)
-    coach = OnlineCoach(L)
-    untrained = bench.value(coach.policy_index())
-    rng = random.Random(1)
-    for m in range(200):
-        env = ToyTransitionModel(random_opponent(rng).params())
+# A deliberately wrong prior: weaker tactics, fewer goals, no fatigue effect.
+WRONG_PRIOR = ToyTransitionModel(
+    ToyParams(
+        base_rate=0.8 * 1.35 / 18,
+        stance_us={Stance.DEFENSIVE: 0.8, Stance.BALANCED: 1.0, Stance.ATTACKING: 1.15},
+        stance_them={Stance.DEFENSIVE: 0.9, Stance.BALANCED: 1.0, Stance.ATTACKING: 1.25},
+        fatigue_us={f: 1.0 for f in Fatigue},
+        fatigue_them={f: 1.0 for f in Fatigue},
+        fatigue_rise_prob=(0.1, 0.1),
+    )
+)
+
+
+def test_coach_with_a_wrong_prior_improves_against_one_opponent():
+    """Prior + correction: starts as the (wrong) prior, experience moves it towards the
+    opponent's own optimum and it never falls far below where it started (#61)."""
+    env = ToyTransitionModel(random_opponent(random.Random(7)).params())
+    probs = toy_probs(env)
+
+    def value(coach):
+        idx = coach.policy_index()
+        return kickoff_value(plan_tensor(probs, L, 0.02, idx), idx)
+
+    coach = OnlineCoach.with_prior(L, WRONG_PRIOR)
+    start, values = value(coach), []
+    for m in range(1, 401):
         coach.start_match(m)
         coach.learn(simulate_match(env, coach.act, random.Random(m)))
-    assert bench.value(coach.policy_index()) > untrained + 0.03
+        if m % 50 == 0:
+            values.append(value(coach))
+    assert min(values) > start - 0.01
+    assert values[-1] > start + 0.05
+    assert values[-1] <= kickoff_value(plan_tensor(probs, L, 0.02)) + 1e-9
+
+
+def test_untrained_coach_is_benchmarked_as_never_change():
+    """R-02: with every decision tied it must not be scored as "always defend"."""
+    bench = Benchmark(L, 0.02, n=10)
+    assert bench.value(OnlineCoach(L).policy_index()) == pytest.approx(
+        bench.value(policy_index_of(never_change))
+    )
 
 
 def test_save_and_load_keep_the_coach(tmp_path):
@@ -149,7 +180,7 @@ def test_learn_cli_random_opponents_and_continue(tmp_path):
     out = io.StringIO()
     learn.main([*argv, "--fresh"], out=out)
     text = out.getvalue()
-    assert "학습 안 된 코치로 시작" in text and "상대 공개" in text
+    assert "사전지식(toy" in text and "상대 공개" in text
     assert "2번째 경기 끝" in text and "[경기별 학습 기록]" in text
     assert "지금까지 4경기" in text  # 2 watched + 2 practice
     out = io.StringIO()
@@ -260,3 +291,42 @@ def test_incremental_experience_equals_rebuilding_it():
     for m in range(3):
         coach.learn(simulate_match(ENV, coach.act, random.Random(m)))
     assert coach._data == to_transitions(coach.matches, L, 0.02)
+
+
+# --- prior + correction coach (#61) -------------------------------------------------------
+
+
+def test_prior_from_outcomes_matches_the_toy_shortcut():
+    from soccer_coach.solver.learned_model import _head_probs, prior_logits
+
+    env = ToyTransitionModel(random_opponent(random.Random(5)).params())
+    fast = prior_logits(env)
+    slow = np.log(np.clip(_head_probs(env), 1e-9, 1)).reshape(fast.shape)
+    live = np.array([not s.is_terminal for s in TABLE.states])
+    assert np.allclose(np.exp(fast[live]), np.exp(slow[live]), atol=1e-12)
+
+
+def test_coach_with_prior_starts_as_the_prior_model():
+    coach = OnlineCoach.with_prior(L, ENV)
+    assert (coach.policy_index() == greedy_index(plan_tensor(toy_probs(ENV), L, 0.02))).all()
+    assert kickoff_value(coach.q) == pytest.approx(
+        kickoff_value(plan_tensor(toy_probs(ENV), L, 0.02))
+    )
+
+
+def test_prior_coach_save_and_load(tmp_path):
+    coach = OnlineCoach.with_prior(L, ENV, prior_strength=7.0)
+    coach.learn(simulate_match(ENV, coach.act, random.Random(2)))
+    coach.save(tmp_path)
+    again = OnlineCoach.load(tmp_path, L)
+    assert again.prior_strength == 7.0 and np.array_equal(again.prior, coach.prior)
+    assert again.choices(KICKOFF) == coach.choices(KICKOFF)
+    OnlineCoach(L).save(tmp_path)  # saving a coach without a prior removes the old one
+    assert OnlineCoach.load(tmp_path, L).prior is None
+
+
+def test_learn_cli_can_start_without_prior(tmp_path):
+    out = io.StringIO()
+    learn.main(["--dir", str(tmp_path), "--matches", "1", "--no-anim", "--prior", "none"], out=out)
+    assert "학습 안 된 코치로 시작" in out.getvalue()
+    assert OnlineCoach.load(tmp_path, L).prior is None
