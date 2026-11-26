@@ -16,6 +16,7 @@ The reward is known by design (it is our objective), only the dynamics are learn
 
 from __future__ import annotations
 
+import functools
 import random
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
@@ -53,7 +54,7 @@ from soccer_coach.solver.dqn import (
     random_start,
 )
 from soccer_coach.solver.nn import MLP, Adam
-from soccer_coach.solver.value_iteration import action_preference, evaluate_policy, solve
+from soccer_coach.solver.value_iteration import action_preference, evaluate_policy
 
 # Domain assumption: how many substitutions are left limits what the coach may do, but
 # does not change what happens on the pitch in the next 5 minutes. Leaving those two
@@ -68,6 +69,36 @@ _STANCE_COL = np.array([int(a.stance) for a in ACTIONS])
 _SUB_COL = np.array([len(Stance) + int(a.sub) for a in ACTIONS])
 HEADS = 3  # score change, man-advantage change, next fatigue; 3 classes each
 DELTAS = (-1, 0, 1)
+
+
+@functools.cache
+def _distinct_inputs() -> tuple[np.ndarray, np.ndarray]:
+    """States that look the same to the network (they differ only in subs_left).
+
+    Returns (one state index per distinct encoding, distinct-encoding index per state).
+    """
+    _, first, inverse = np.unique(
+        TABLE.x[:, STATE_FEATURES], axis=0, return_index=True, return_inverse=True
+    )
+    return first, inverse.ravel()
+
+
+def predict_all(net: MLP, offset: np.ndarray | None = None) -> np.ndarray:
+    """Head probabilities for every (state, action), shape (n_states, N_ACTIONS, HEADS, 3).
+
+    The network runs once per distinct input (855 x 12 instead of 5130 x 12): subs_left is
+    not an input, so the other rows are copies. `offset` (n_states, N_ACTIONS, HEADS * 3)
+    is added to the logits, e.g. a prior's log-probabilities.
+    """
+    first, inverse = _distinct_inputs()
+    s_idx = np.repeat(first, N_ACTIONS)
+    a_idx = np.tile(np.arange(N_ACTIONS), len(first))
+    logits = net.predict(encode_pairs(s_idx, a_idx)).reshape(len(first), N_ACTIONS, HEADS * 3)
+    logits = logits[inverse]
+    if offset is not None:
+        logits = logits + offset
+    probs = softmax_heads(logits.reshape(-1, HEADS * 3))
+    return probs.reshape(len(TABLE.states), N_ACTIONS, HEADS, 3)
 
 
 def encode_pairs(s_idx: np.ndarray, a_idx: np.ndarray) -> np.ndarray:
@@ -98,10 +129,7 @@ class NeuralTransitionModel:
         if net.W[0].shape[0] != N_IN:
             raise ValueError("saved model uses an older input layout: train it again")
         self.net = net
-        s_idx = np.repeat(np.arange(len(TABLE.states)), N_ACTIONS)
-        a_idx = np.tile(np.arange(N_ACTIONS), len(TABLE.states))
-        probs = softmax_heads(net.predict(encode_pairs(s_idx, a_idx)))
-        self._probs = probs.reshape(len(TABLE.states), N_ACTIONS, HEADS, 3)
+        self._probs = predict_all(net)
 
     def head_probabilities(self, state: State, action: Action) -> np.ndarray:
         return self._probs[TABLE.index[state], ACTION_INDEX[action]]
@@ -232,7 +260,7 @@ def train_model_based(
     data = list(history)
     policy: Policy | None = None
     if net is not None:
-        policy = solve(NeuralTransitionModel(net), scheme, cfg.sub_cost)[1]
+        policy = plan_policy(NeuralTransitionModel(net), scheme, cfg.sub_cost)
     curve: list[CurvePoint] = []
     played: list[Trajectory] = []
     model = None
@@ -251,8 +279,12 @@ def train_model_based(
             data, hidden=cfg.hidden, steps=cfg.fit_steps, seed=cfg.seed + r, net=net
         )
         net = model.net
-        _, policy = solve(model, scheme, cfg.sub_cost)
-        value = evaluate_policy(env, policy, scheme, cfg.sub_cost)[initial_state()]
+        policy = plan_policy(model, scheme, cfg.sub_cost)
+        if isinstance(env, ToyTransitionModel):  # exact, vectorised
+            p_idx = policy_index(policy)
+            value = kickoff_value(plan_tensor(toy_probs(env), scheme, cfg.sub_cost, p_idx), p_idx)
+        else:
+            value = evaluate_policy(env, policy, scheme, cfg.sub_cost)[initial_state()]
         agree = float("nan")
         if optimal is not None:
             agree = sum(policy[s] == a for s, a in optimal.items()) / len(optimal)
@@ -312,7 +344,12 @@ def plan_tensor(
         ]
         p = probs[idx[t]]  # (nd, ns, nm, nf, A, HEADS, 3)
         exp = np.einsum(
-            "dsmfai,dsmfaj,dsmfak,dsmaijk->dsmfa", p[..., 0, :], p[..., 1, :], p[..., 2, :], g
+            "dsmfai,dsmfaj,dsmfak,dsmaijk->dsmfa",
+            p[..., 0, :],
+            p[..., 1, :],
+            p[..., 2, :],
+            g,
+            optimize=True,
         )
         q[t] = np.where(legal[None, :, None, None, :], exp + reward, -np.inf)
         if policy is None:
@@ -392,11 +429,40 @@ def toy_probs(model: ToyTransitionModel) -> np.ndarray:
     return out
 
 
+@functools.cache
 def _grid_index() -> np.ndarray:
+    """TABLE index of every grid cell (built once, read-only)."""
     idx = np.empty((N_STEPS + 1, *_GRID), dtype=np.int64)
     for s, i in TABLE.index.items():
         idx[s.t, s.score_diff - SCORE_DIFF_MIN, s.subs_left, s.man_adv + 1, s.fatigue] = i
+    idx.setflags(write=False)
     return idx
+
+
+def policy_index(policy: Policy) -> np.ndarray:
+    """A Policy dict as an action-index tensor (N_STEPS, *grid), the inverse of the below."""
+    out = np.zeros((N_STEPS, *_GRID), dtype=np.int64)
+    for s, a in policy.items():
+        out[s.t, s.score_diff - SCORE_DIFF_MIN, s.subs_left, s.man_adv + 1, s.fatigue] = (
+            ACTION_INDEX[a]
+        )
+    return out
+
+
+def policy_from_index(policy: np.ndarray) -> Policy:
+    """An action-index tensor (N_STEPS, *grid) as a Policy dict over non-terminal states."""
+    return {
+        s: ACTIONS[
+            int(policy[s.t, s.score_diff - SCORE_DIFF_MIN, s.subs_left, s.man_adv + 1, s.fatigue])
+        ]
+        for s in TABLE.states
+        if not s.is_terminal
+    }
+
+
+def plan_policy(model: NeuralTransitionModel, scheme: RewardScheme, sub_cost: float) -> Policy:
+    """pi* of a learned model via vectorised planning (same as solve(), ~50x faster)."""
+    return policy_from_index(greedy_index(q_tensor(model, scheme, sub_cost)))
 
 
 def q_of(q: np.ndarray, s: State) -> np.ndarray:

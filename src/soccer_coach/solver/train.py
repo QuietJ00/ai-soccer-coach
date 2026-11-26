@@ -21,19 +21,27 @@ from pathlib import Path
 from typing import TextIO
 
 from soccer_coach.mdp.reward import RewardScheme
-from soccer_coach.mdp.spaces import Action, Policy, State, initial_state, legal_actions
+from soccer_coach.mdp.spaces import Action, Policy, State, legal_actions
 from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.sim.baselines import BASELINES
+from soccer_coach.sim.benchmark import policy_index_of
 from soccer_coach.sim.demo import pad
 from soccer_coach.sim.history import DEFAULT_PATH, load_matches, record_matches, to_transitions
 from soccer_coach.solver import dqn
+from soccer_coach.solver.dqn import ACTION_INDEX
 from soccer_coach.solver.learned_model import (
     ModelBasedConfig,
     NeuralTransitionModel,
+    greedy_index,
+    kickoff_value,
+    plan_tensor,
+    policy_from_index,
+    q_of,
+    q_tensor,
+    toy_probs,
     train_model_based,
 )
 from soccer_coach.solver.nn import MLP
-from soccer_coach.solver.value_iteration import evaluate_policy, q_value, solve
 
 METHODS = {
     "model": "model-based: 신경망이 5분 뒤 상황을 예측하도록 학습 → value iteration으로 계획",
@@ -78,10 +86,12 @@ def load_coach(path: str | Path, scheme: RewardScheme, sub_cost: float) -> Loade
         return LoadedCoach(method, dqn.greedy_policy(qnet), dqn.advisor(qnet), meta)
     if method == "model":
         model = NeuralTransitionModel(net)
-        values, policy = solve(model, scheme, sub_cost)
+        q = q_tensor(model, scheme, sub_cost)
+        policy = policy_from_index(greedy_index(q))
 
         def options(s: State) -> tuple[tuple[Action, float], ...]:
-            qs = [(a, q_value(model, values, s, a, sub_cost)) for a in legal_actions(s)]
+            row = q_of(q, s)
+            qs = [(a, float(row[ACTION_INDEX[a]])) for a in legal_actions(s)]
             return tuple(sorted(qs, key=lambda x: -x[1]))
 
         return LoadedCoach(method, policy, options, meta)
@@ -114,11 +124,17 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     matches = args.matches or DEFAULT_MATCHES[method]
     path = args.out or default_weights(method, scheme)
     env = ToyTransitionModel()
-    s0 = initial_state()
-    opt_values, optimal = solve(env, scheme, args.sub_cost)
+    env_probs = toy_probs(env)
+    opt_q = plan_tensor(env_probs, scheme, args.sub_cost)
+    optimal = policy_from_index(greedy_index(opt_q))
+    opt_value = kickoff_value(opt_q)
+
+    def rule_value(fn: Callable[[State], Action]) -> float:
+        idx = policy_index_of(fn)
+        return kickoff_value(plan_tensor(env_probs, scheme, args.sub_cost, idx), idx)
+
     best_name, best_value = max(
-        ((n, evaluate_policy(env, fn, scheme, args.sub_cost)[s0]) for n, fn in BASELINES.items()),
-        key=lambda x: x[1],
+        ((n, rule_value(fn)) for n, fn in BASELINES.items()), key=lambda x: x[1]
     )
     use_history = not args.no_history
     past = load_matches(args.history) if use_history and args.history.exists() else []
@@ -140,13 +156,13 @@ def main(argv: Sequence[str] | None = None, out: TextIO = sys.stdout) -> None:
     w(f"학습 코치 | {METHODS[method]}\n")
     w(f"보상 {scheme.value} | 새로 둘 경기 {matches} | 이전 경기 기록 {len(past)}경기")
     w(" | 이전 가중치에서 이어서 학습\n" if start_net else "\n")
-    w(f"목표: MDP 최적 {opt_values[s0]:.3f} (모델을 다 아는 경우), ")
+    w(f"목표: MDP 최적 {opt_value:.3f} (모델을 다 아는 경우), ")
     w(f"최고 베이스라인 {best_value:.3f} ({best_name})\n\n")
     cols = (("누적 경기", 10), (unit, 11), ("최적 대비", 12), ("π*와 같은 결정", 16))
     w("".join(pad(name, width, right=True) for name, width in cols) + "\n")
 
     def report(p: dqn.CurvePoint) -> None:
-        share = p.value / opt_values[s0]
+        share = p.value / opt_value
         n = len(past) + p.episodes
         w(f"{n:>10}{p.value:>11.3f}{share:>12.1%}{p.agreement:>16.0%}\n")
         out.flush()

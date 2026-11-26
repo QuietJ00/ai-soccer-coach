@@ -227,3 +227,36 @@ def test_fit_model_rejects_empty_data():
 def test_learn_cli_rejects_bad_subs(tmp_path):
     with pytest.raises(SystemExit):
         learn.main(["--dir", str(tmp_path), "--subs", "9", "--no-anim"], out=io.StringIO())
+
+
+# --- R-16 (#61): faster paths give the same answers -------------------------------------
+
+
+def test_predict_all_matches_running_every_pair():
+    from soccer_coach.solver.learned_model import predict_all, softmax_heads
+
+    net = MLP(N_IN, (8,), 9, seed=4)
+    n = len(TABLE.states)
+    s_idx = np.repeat(np.arange(n), len(ACTION_INDEX))
+    a_idx = np.tile(np.arange(len(ACTION_INDEX)), n)
+    full = softmax_heads(net.predict(encode_pairs(s_idx, a_idx))).reshape(predict_all(net).shape)
+    assert np.allclose(predict_all(net), full, atol=1e-14)
+
+
+def test_vectorised_planning_equals_solve_on_a_learned_model():
+    from soccer_coach.solver.learned_model import plan_policy, policy_from_index, policy_index
+
+    model = NeuralTransitionModel(MLP(N_IN, (8,), 9, seed=6))
+    _, exact = solve(model, L, 0.02)
+    planned = plan_policy(model, L, 0.02)
+    assert planned == exact
+    assert policy_from_index(policy_index(planned)) == planned
+
+
+def test_incremental_experience_equals_rebuilding_it():
+    from soccer_coach.sim.history import to_transitions
+
+    coach = OnlineCoach(L, fit_steps=5)
+    for m in range(3):
+        coach.learn(simulate_match(ENV, coach.act, random.Random(m)))
+    assert coach._data == to_transitions(coach.matches, L, 0.02)

@@ -78,12 +78,13 @@ class Adam:
 
     def step(self, net: MLP, gW: list[np.ndarray], gb: list[np.ndarray]) -> None:
         self.t += 1
-        for k, (p, g) in enumerate(zip((*net.W, *net.b), (*gW, *gb), strict=True)):
-            self.m[k] = self.b1 * self.m[k] + (1 - self.b1) * g
-            self.v[k] = self.b2 * self.v[k] + (1 - self.b2) * g * g
-            m_hat = self.m[k] / (1 - self.b1**self.t)
-            v_hat = self.v[k] / (1 - self.b2**self.t)
-            p -= self.lr * m_hat / (np.sqrt(v_hat) + 1e-8)
+        bias1, bias2 = 1 - self.b1**self.t, 1 - self.b2**self.t  # once per step, not per tensor
+        for p, g, m, v in zip((*net.W, *net.b), (*gW, *gb), self.m, self.v, strict=True):
+            m *= self.b1  # in place: same arithmetic as b1 * m + (1 - b1) * g
+            m += (1 - self.b1) * g
+            v *= self.b2
+            v += (1 - self.b2) * g * g
+            p -= self.lr * (m / bias1) / (np.sqrt(v / bias2) + 1e-8)
 
 
 def blend(avg: MLP, net: MLP, decay: float) -> None:

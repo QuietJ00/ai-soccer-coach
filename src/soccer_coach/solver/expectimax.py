@@ -33,6 +33,7 @@ from pathlib import Path
 
 from soccer_coach.mdp.reward import RewardScheme, step_reward, terminal_reward
 from soccer_coach.mdp.spaces import (
+    N_STEPS,
     STEP_MINUTES,
     Action,
     Fatigue,
@@ -100,6 +101,7 @@ def expectimax(
             return terminal_reward(s.score_diff, scheme), None
         if d == 0:
             return leaf_value(s), None
+        d = min(d, N_STEPS - s.t)  # deeper than full time is the same search: share the entry
         key = (s, d)
         if key in memo:
             return memo[key]
@@ -213,9 +215,18 @@ def depth1_tree(
         return terminal_reward(nxt.score_diff, scheme) if nxt.is_terminal else f(nxt)
 
     actions = []
+    best: dict[str, tuple[float, Action | None]] = {
+        "v_star": (float("-inf"), None),
+        "score": (float("-inf"), None),
+    }
     for a in sorted(legal_actions(state), key=action_preference):
         r = step_reward(a, sub_cost)
-        outs = sorted(model.outcomes(state, a), key=lambda o: -o[1])
+        raw = model.outcomes(state, a)  # once per action; same sums as expectimax(depth=1)
+        for name, f in (("v_star", v_leaf), ("score", s_leaf)):
+            q = r + sum(p * leaf(nxt, f) for nxt, p in raw)
+            if q > best[name][0] + _EPS:
+                best[name] = (q, a)
+        outs = sorted(raw, key=lambda o: -o[1])
         children = [
             {
                 "state": _state_dict(nxt),
@@ -234,10 +245,6 @@ def depth1_tree(
                 "outcomes": children,
             }
         )
-    best = {
-        name: expectimax(model, state, 1, f, scheme, sub_cost)
-        for name, f in (("v_star", v_leaf), ("score", s_leaf))
-    }
     return {
         "state": _state_dict(state),
         "scheme": scheme.value,

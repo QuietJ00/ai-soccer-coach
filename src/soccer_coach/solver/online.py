@@ -89,6 +89,8 @@ class OnlineCoach:
 
     def __post_init__(self) -> None:
         self._rng = random.Random(self.choice_seed)
+        # experience as model-learning examples, extended match by match in learn()
+        self._data = to_transitions(self.matches, self.scheme, self.sub_cost)
         self.replan()
 
     # ---------------------------------------------------------------- decide
@@ -166,7 +168,8 @@ class OnlineCoach:
     def learn(self, trajectory: Trajectory) -> float:
         """Add one finished match to the experience, fine-tune, re-plan. Returns the loss."""
         self.matches.append(trajectory)
-        data = to_transitions(self.matches, self.scheme, self.sub_cost)
+        self._data += to_transitions([trajectory], self.scheme, self.sub_cost)
+        data = self._data
         model, loss = fit_model(
             data,
             steps=self.fit_steps,
