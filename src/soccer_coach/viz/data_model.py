@@ -11,7 +11,6 @@ All plot_* functions are pure functions returning `matplotlib.figure.Figure`
 from __future__ import annotations
 
 import argparse
-import csv
 import json
 import math
 from collections.abc import Mapping, Sequence
@@ -28,9 +27,13 @@ from soccer_coach.mdp.spaces import Policy
 from soccer_coach.mdp.toy_model import ToyTransitionModel
 from soccer_coach.solver.value_iteration import solve
 from soccer_coach.viz.policy_heatmap import plot_policy_comparison
-from soccer_coach.viz.style import DATA_DIR, configure_style, label, save
-
-DEFAULT_CROSS_EVAL_CSV = DATA_DIR / "cross_eval.csv"
+from soccer_coach.viz.robustness import (
+    DEFAULT_CROSS_EVAL_CSV,
+)
+from soccer_coach.viz.robustness import (
+    plot_cross_eval as _plot_cross_eval_rows,
+)
+from soccer_coach.viz.style import configure_style, label, save
 
 FEATURE_LABELS_KO: dict[str, str] = {
     "intercept": "절편 (기본 5분 득점률)",
@@ -417,42 +420,6 @@ def plot_model_fit(
     return fig
 
 
-def _parse_cross_eval_csv(path: Path) -> tuple[list[str], list[str], np.ndarray]:
-    """Read cross-evaluation CSV in either long format or matrix format."""
-    with path.open("r", newline="", encoding="utf-8") as fh:
-        rows = list(csv.DictReader(fh))
-    if not rows:
-        raise ValueError(f"Empty cross_eval CSV: {path}")
-
-    fieldnames = list(rows[0].keys())
-    lower_map = {k.lower(): k for k in fieldnames}
-
-    solve_candidates = ("solved_on", "solve_model", "policy_model", "policy", "solver")
-    eval_candidates = ("evaluated_on", "eval_model", "env_model", "environment", "model")
-    val_candidates = ("expected_points", "expected_reward", "value", "points", "reward")
-
-    solve_col = next((lower_map[c] for c in solve_candidates if c in lower_map), None)
-    eval_col = next((lower_map[c] for c in eval_candidates if c in lower_map), None)
-    val_col = next((lower_map[c] for c in val_candidates if c in lower_map), None)
-
-    if solve_col and eval_col and val_col:
-        solvers = list(dict.fromkeys(r[solve_col] for r in rows))
-        evals = list(dict.fromkeys(r[eval_col] for r in rows))
-        grid = np.full((len(solvers), len(evals)), np.nan, dtype=float)
-        s_idx = {s: i for i, s in enumerate(solvers)}
-        e_idx = {e: j for j, e in enumerate(evals)}
-        for r in rows:
-            grid[s_idx[r[solve_col]], e_idx[r[eval_col]]] = float(r[val_col])
-        return solvers, evals, grid
-
-    # Wide matrix format: first column = solved-on model, rest = evaluated-on models.
-    row_col = fieldnames[0]
-    evals = fieldnames[1:]
-    solvers = [r[row_col] for r in rows]
-    grid = np.array([[float(r[e]) for e in evals] for r in rows], dtype=float)
-    return solvers, evals, grid
-
-
 def plot_cross_eval(
     csv_path: Path | str = DEFAULT_CROSS_EVAL_CSV,
     *,
@@ -466,52 +433,7 @@ def plot_cross_eval(
     if not path.exists():
         print(f"[optional] {path} not found — skipping cross-evaluation figure")
         return None
-
-    configure_style()
-    solvers, evals, grid = _parse_cross_eval_csv(path)
-
-    fig, ax = plt.subplots(
-        figsize=(max(6.2, 2.2 * len(evals) + 2.2), max(4.2, 1.2 * len(solvers) + 1.8))
-    )
-    im = ax.imshow(grid, cmap="YlGnBu", aspect="auto")
-
-    finite = grid[np.isfinite(grid)]
-    mid = float(0.5 * (finite.min() + finite.max())) if finite.size else 0.0
-    for i in range(len(solvers)):
-        for j in range(len(evals)):
-            v = grid[i, j]
-            if np.isfinite(v):
-                ax.text(
-                    j,
-                    i,
-                    f"{v:.3f}",
-                    ha="center",
-                    va="center",
-                    color="#FFFFFF" if v >= mid else "#1A202C",
-                    fontsize=10.5,
-                    fontweight="bold",
-                )
-
-    ax.set_xticks(np.arange(len(evals)))
-    ax.set_xticklabels(evals, fontsize=9.8)
-    ax.set_yticks(np.arange(len(solvers)))
-    ax.set_yticklabels(solvers, fontsize=9.8)
-    ax.set_xlabel(label("평가 모델 (Evaluated On)", "Evaluated On Model"), fontsize=10)
-    ax.set_ylabel(label("정책을 푼 모델 (Solved On)", "Policy Solved On Model"), fontsize=10)
-    ax.set_title(
-        title
-        or label(
-            "교차 평가: 푼 모델 × 평가 모델 기대 승점 (5강 MDP: 모델 민감도)",
-            "Cross-Evaluation: Solved Model × Evaluated Model Expected Points",
-        ),
-        fontsize=11.5,
-        fontweight="bold",
-        pad=10,
-    )
-    cbar = fig.colorbar(im, ax=ax, shrink=0.88)
-    cbar.set_label(label("기대 승점 V^π(s0)", "Expected Points V^π(s0)"), fontsize=9.5)
-    fig.tight_layout()
-    return fig
+    return _plot_cross_eval_rows(path, title=title)
 
 
 def plot_data_vs_toy_policy(
